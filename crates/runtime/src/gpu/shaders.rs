@@ -4755,8 +4755,16 @@ fn prepare(addr: u64, insts: Arc<Local<Vec<rdna::Inst>>>, code_hash: u64, user: 
                         }
                     }
                     if !usable && stop {
-                        if !ok {
+                        // Only tables of cube maps (the reflection probes): other tables read
+                        // past a gap bound non-texture data and lost the device (2026-12-08).
+                        if !ok || !first.is_some_and(|(fd, _)| fd == ImageDim::Cube) {
                             break;
+                        }
+                        if gap.is_none() {
+                            static SEEN_GAP: parking_lot::Mutex<Option<std::collections::HashSet<(u64, u64)>>> = parking_lot::Mutex::new(None);
+                            if SEEN_GAP.lock().get_or_insert_with(Default::default).insert((addr, k)) {
+                                crate::info!("cube image table {tbase:#x} (shader {addr:#x}): entry {k} unusable [{}]", d.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" "));
+                            }
                         }
                         gap.get_or_insert((k, d));
                     }
