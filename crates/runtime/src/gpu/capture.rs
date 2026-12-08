@@ -924,6 +924,17 @@ pub fn dispatch(cp: &Cp, what: &str) {
     let dumps = DISPATCH_DUMPS.load(Ordering::Relaxed) || std::env::var("DS_CAPTURE_DISPATCHES").ok().as_deref() == Some("1");
     match super::shaders::prepare_compute(cp, true) {
         Ok(p) => {
+            // The SPIR-V used at run time (as for draws; diagnosis of compute translations).
+            if let Some(dir) = crate::run_dir() {
+                let sdir = dir.join("shaders");
+                let _ = std::fs::create_dir_all(&sdir);
+                let path = sdir.join(format!("{:012x}-{:016x}.spv", p.addr, p.tr.key));
+                if !path.exists() {
+                    let bytes: Vec<u8> = p.tr.out.spirv.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    let _ = std::fs::write(&path, bytes);
+                }
+                let _ = writeln!(s, "      cs spirv {}", path.file_name().unwrap().to_string_lossy());
+            }
             for l in super::shaders::describe_resources(&p) {
                 let _ = writeln!(s, "      {l}");
             }
