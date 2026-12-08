@@ -276,8 +276,14 @@ fn publish(held: Held) {
 /// destination's old words (and a worker's copy was forwarded to earlier chunks): one-frame
 /// flashes of missing shadows and black grass in 1-1 at a few frames a minute, none with
 /// `tune par` 0 or `tune forward_copies` 0 (2026-12-08).
-pub fn chunk_hold_begin(before: &[(u64, u64)]) {
+pub fn chunk_hold_begin(before: &[(u64, u64)], seed: Option<&View>) {
+    // (Seeded with the planning command processor's own held view when it had one: the copies it
+    // forwarded before the run in a stretch not yet committed are the chunk's too.)
     let mut x = Held::default();
+    if let Some(v) = seed {
+        x.entries = v.entries.clone();
+        x.hidden = v.hidden.clone();
+    }
     if COUNT.load(Ordering::Acquire) != 0 && !before.is_empty() {
         for e in ENTRIES.read().iter() {
             let end = e.base + 4 * e.words.len() as u64;
@@ -287,6 +293,18 @@ pub fn chunk_hold_begin(before: &[(u64, u64)]) {
         }
     }
     HELD.with(|h| *h.borrow_mut() = Some(x));
+}
+
+/// A command processor's held view as it plans a parallel run (`view_here`), for the run's
+/// workers (`chunk_hold_begin`).
+pub struct View {
+    entries: Vec<Entry>,
+    hidden: Vec<u64>,
+}
+
+/// This thread's held view now (None: it holds none).
+pub fn view_here() -> Option<Arc<View>> {
+    HELD.with(|h| h.borrow().as_ref().map(|x| Arc::new(View { entries: x.entries.clone(), hidden: x.hidden.clone() })))
 }
 
 /// The held stretch is dropped (recorded again from where it began): what it

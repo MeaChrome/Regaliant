@@ -202,6 +202,9 @@ pub struct Run {
     pub held_keys: Arc<std::collections::HashMap<super::images::ImageKey, u8>>,
     /// A held run's chunks recorded (posted in any order: `collect_held`).
     recorded: Vec<AtomicBool>,
+    /// The planning command processor's held forwarding view (`forward::view_here`): each
+    /// chunk's view starts from it (`forward::chunk_hold_begin`).
+    pub fwd: Option<Arc<super::forward::View>>,
 }
 
 /// Run ids (`Run::id`; 0: none).
@@ -239,6 +242,7 @@ impl Run {
             held_writes: Arc::new(super::ranges::Ranges::new()),
             held_keys: Arc::new(std::collections::HashMap::new()),
             recorded: (0..n).map(|_| AtomicBool::new(false)).collect(),
+            fwd: None,
         }
     }
 
@@ -643,10 +647,8 @@ fn take_chunks(w: &Worker, run: &Run, name: &str, k: usize, census: bool) {
             cp.held_chunk_begin(run.held_writes.clone(), run.held_keys.clone());
         }
         cp.chunk_costs = run.timed.then(|| Vec::with_capacity(512));
-        if !run.held {
-            let before: Vec<(u64, u64)> = run.cp_writes.iter().filter(|w| w.0 < from).map(|w| (w.1, w.2)).collect();
-            super::forward::chunk_hold_begin(&before);
-        }
+        let before: Vec<(u64, u64)> = run.cp_writes.iter().filter(|w| w.0 < from).map(|w| (w.1, w.2)).collect();
+        super::forward::chunk_hold_begin(&before, run.fwd.as_deref());
         lap(1, &mut t);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cp.run_chunk(from, to)));
         let failed = r.is_err();
@@ -724,6 +726,8 @@ fn commit(run: &Run, i: usize, mut cp: parking_lot::MutexGuard<'_, Cp>, stopped:
 #[allow(clippy::too_many_arguments)]
 fn post_held(run: &Run, i: usize, mut cp: parking_lot::MutexGuard<'_, Cp>, stopped: Option<u64>, failed: bool, state: Box<ChunkState>, held: super::exec::HeldChunk, worker: usize) {
     let mut t = std::time::Instant::now();
+    // (A held run's chunk: its forwarding view ends here; the stretch publishes in program order.)
+    super::forward::hold_drop();
     let cancelled = run.cancelled.load(Ordering::SeqCst);
     if failed || cancelled {
         let keep = cp.closed_count().saturating_sub(held.batches);

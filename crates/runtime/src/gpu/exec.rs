@@ -19500,9 +19500,13 @@ impl Exec {
     /// as its held batches fill them.
     pub fn past_begin_growing(&mut self) {
         self.past_begin();
-        // Past a label wait it records in program order, with no workers:
-        // its copies forward globally as before.
-        super::forward::hold_drop();
+        // Past a label wait its copies stay its own until the stretch commits, as past a run:
+        // the held runs' workers record earlier commands meanwhile (`tune held_runs`; it had
+        // forwarded globally since before them, and a chunk then took a later view's per-view
+        // constants: one-frame flashes in 1-1, 2026-12-08).
+        if !(super::tune::forward_held() && self.name == "gpu-gfx") {
+            super::forward::hold_drop();
+        }
         self.past_grow = true;
         self.past_want_min = u32::MAX;
         self.past_ranges.clear();
