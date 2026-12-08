@@ -4729,6 +4729,11 @@ fn prepare(addr: u64, insts: Arc<Local<Vec<rdna::Inst>>>, code_hash: u64, user: 
                 };
                 let mut entries = Vec::with_capacity(n as usize);
                 let mut first: Option<(ImageDim, u16)> = None;
+                // Experiment (RTX 3090 rainbow lighting): a table read up to its first unusable
+                // entry dropped every usable entry after it (bound as black), e.g. 7 of the
+                // reflection probes the lighting pass indexes. Read on past gaps; an entry after
+                // a gap must match the first entry's dimension and format.
+                let mut gap: Option<(u64, [u32; 8])> = None;
                 for k in 0..n {
                     let a = tbase + 32 * k;
                     let mut d = [0u32; 8];
@@ -4738,14 +4743,30 @@ fn prepare(addr: u64, insts: Arc<Local<Vec<rdna::Inst>>>, code_hash: u64, user: 
                         super::lodstats::note(&t.raw);
                     }
                     let dim = ImageDim::from_type(t.ty, t.depth);
-                    let usable = ok && t.base != 0 && super::images::vk_format(t.format).is_some() && dim.is_some() && first.is_none_or(|(fd, _)| Some(fd) == dim);
+                    let mut usable = ok && t.base != 0 && super::images::vk_format(t.format).is_some() && dim.is_some() && first.is_none_or(|(fd, _)| Some(fd) == dim);
+                    if usable && gap.is_some() {
+                        usable = first.is_some_and(|(fd, ff)| Some(fd) == dim && ff == t.format);
+                        if usable {
+                            static SEEN: parking_lot::Mutex<Option<std::collections::HashSet<(u64, u64)>>> = parking_lot::Mutex::new(None);
+                            let (gk, raw) = gap.unwrap();
+                            if SEEN.lock().get_or_insert_with(Default::default).insert((tbase, gk)) {
+                                crate::info!("image table {tbase:#x} (shader {addr:#x}): entry {gk} unusable [{}], entry {k} usable ({:#x} {}x{} f{}): read past the gap", raw.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" "), t.base, t.width, t.height, t.format);
+                            }
+                        }
+                    }
                     if !usable && stop {
-                        break;
+                        if !ok {
+                            break;
+                        }
+                        gap.get_or_insert((k, d));
                     }
                     if usable && first.is_none() {
                         first = Some((dim.unwrap(), t.format));
                     }
                     entries.push(usable.then_some(t));
+                }
+                while entries.last().is_some_and(|e| e.is_none()) {
+                    entries.pop();
                 }
                 let (dim, format) = first.ok_or_else(|| format!("{:?} shader {addr:#x}: image table {i} ({tbase:#x}, {n} entries) has no usable T#", spec.stage))?;
                 spec.resources.push(ResSpec::Image { dim, class: num_class(format), depth: false });
