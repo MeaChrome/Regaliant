@@ -22291,6 +22291,21 @@ impl Exec {
         // updates, `tune copy_update`, they were level under front end 2 and
         // had corrupted meshes during loads: removed on 2026-11-01.)
         let forward_here = super::tune::forward_copies() && (!self.deferred || self.past_grow || (self.past && super::forward::held())) && indirect.is_none() && self.name == "gpu-gfx" && !super::resident::mirror_mode();
+        // A graphics worker meets the per-view copy kernel: it stops its chunk there, and the
+        // command processor records the copy in program order (forwarded as everywhere else).
+        // Recorded on the worker, the copy forwarded nothing while the entry of the copy before
+        // it into the same block stood: later reads of the block (this run's later chunks, the
+        // CP past the run) took that earlier view's words (2026-12-08, the one-frame flashes in
+        // 1-1 that `tune forward_copies` 0 removed).
+        if super::tune::forward_copies() && self.par_worker && !self.compute_cp && indirect.is_none() && super::forward::is_copy_kernel(&p) {
+            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let k = N.fetch_add(1, Ordering::Relaxed);
+            if k < 20 || k.is_power_of_two() {
+                crate::info!("forward: a parallel worker met the per-view copy kernel {:#x} ({} so far, flip {}): its chunk stops there", p.addr, k + 1, super::FRAMES.load(Ordering::Relaxed));
+            }
+            self.stop("a per-view copy kernel");
+            return Err(STOPPED.into());
+        }
         // Diagnosis (`DS_FE2_CHECK_COPIES=1`): a copy kernel's dispatch on a
         // queue whose copies are not forwarded (compute queues, the graphics
         // queue's workers) is checked once its batch completed against the
