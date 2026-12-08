@@ -267,6 +267,28 @@ fn publish(held: Held) {
     GEN.fetch_add(1, Ordering::AcqRel);
 }
 
+/// A parallel worker's chunk begins (`par::take_chunks`): its view is held like the graphics
+/// CP's past a run (`hold_begin`), so that what it records changes the global entries only at
+/// the chunk's turn, in program order (`hold_commit` before its batches' submission, or
+/// `hold_drop`), and the global entries that CP writes of the run before the chunk (`before`:
+/// address, bytes) overlap are hidden from it from its start. Before, a worker's write ended
+/// a global entry at once, and a worker recording an earlier chunk at the same time read the
+/// destination's old words (and a worker's copy was forwarded to earlier chunks): one-frame
+/// flashes of missing shadows and black grass in 1-1 at a few frames a minute, none with
+/// `tune par` 0 or `tune forward_copies` 0 (2026-12-08).
+pub fn chunk_hold_begin(before: &[(u64, u64)]) {
+    let mut x = Held::default();
+    if COUNT.load(Ordering::Acquire) != 0 && !before.is_empty() {
+        for e in ENTRIES.read().iter() {
+            let end = e.base + 4 * e.words.len() as u64;
+            if before.iter().any(|&(a, n)| e.base < a + n && a < end) {
+                x.hidden.push(e.id);
+            }
+        }
+    }
+    HELD.with(|h| *h.borrow_mut() = Some(x));
+}
+
 /// The held stretch is dropped (recorded again from where it began): what it
 /// forwarded is forgotten, the global entries are as they were.
 pub fn hold_drop() {

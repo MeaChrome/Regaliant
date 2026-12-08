@@ -643,6 +643,10 @@ fn take_chunks(w: &Worker, run: &Run, name: &str, k: usize, census: bool) {
             cp.held_chunk_begin(run.held_writes.clone(), run.held_keys.clone());
         }
         cp.chunk_costs = run.timed.then(|| Vec::with_capacity(512));
+        if !run.held {
+            let before: Vec<(u64, u64)> = run.cp_writes.iter().filter(|w| w.0 < from).map(|w| (w.1, w.2)).collect();
+            super::forward::chunk_hold_begin(&before);
+        }
         lap(1, &mut t);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cp.run_chunk(from, to)));
         let failed = r.is_err();
@@ -678,6 +682,13 @@ fn take_chunks(w: &Worker, run: &Run, name: &str, k: usize, census: bool) {
 fn commit(run: &Run, i: usize, mut cp: parking_lot::MutexGuard<'_, Cp>, stopped: Option<u64>, failed: bool, state: Box<ChunkState>) {
     let mut t = std::time::Instant::now();
     let granted = run.turn.load(Ordering::Acquire) > i;
+    // The chunk's forwarding view (`forward::chunk_hold_begin`): published at its turn before
+    // its batches are submitted (their copies' entries take the batch then), else dropped.
+    if !granted || failed {
+        super::forward::hold_drop();
+    } else {
+        super::forward::hold_commit();
+    }
     if !granted || failed {
         // Cancelled before its turn or failed (the main command processor
         // executes it from its start): never submitted.
