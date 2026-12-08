@@ -677,6 +677,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return 0;
             }
+            if wp as u16 == VK_F8_CODE {
+                // F8 (diagnosis, RTX 3090 rainbow lighting): the next 3 dispatches of the
+                // full-screen IBL lighting program (`iblfullscreen`, cs 0x1008946900) are
+                // interpreted on the CPU for 1024 of their workgroups and compared with the GPU's
+                // texels (`gpu::emucheck`); the result goes to the log.
+                if (lp >> 30) & 1 == 0 {
+                    crate::info!("F8: checking the IBL lighting program against the interpreter");
+                    if let Err(e) = crate::gpu::emucheck::arm("1008946900:1024") {
+                        crate::warn!("F8: {e}");
+                    }
+                }
+                return 0;
+            }
             if wp as u16 == VK_F9_CODE {
                 // F9 (diagnosis): the next frame captured, with the images each of its
                 // dispatches writes (`gpu::capture`) into the run directory.
@@ -801,6 +814,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 const VK_F1_CODE: u16 = 0x70;
 const VK_F4_CODE: u16 = 0x73;
 const VK_F11_CODE: u16 = 0x7A;
+const VK_F8_CODE: u16 = 0x77;
 const VK_F9_CODE: u16 = 0x78;
 const VK_F10_CODE: u16 = 0x79;
 const VK_RETURN_CODE: u16 = 0x0D;
