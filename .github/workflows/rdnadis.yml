@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -20,3 +20,9 @@ jobs:
         with:
           name: rdnadis-linux
           path: target/release/rdnadis
+      - name: Put the binary on branch tools-bin/rdnadis
+        run: |
+          mkdir out && cp target/release/rdnadis out/
+          cd out && git init -q -b main && git add rdnadis
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "rdnadis ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" main:tools-bin/rdnadis
