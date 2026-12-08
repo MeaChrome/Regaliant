@@ -5651,10 +5651,10 @@ impl Images {
         }
     }
 
-    /// Whether a storage view at `base` written at generation `gen` is newer than the CPU's
+    /// Whether a storage view at `base` written at generation `wgen` is newer than the CPU's
     /// bytes there (`note_cpu_bytes`).
-    fn view_current(&self, base: u64, gen: u64) -> bool {
-        self.cpu_seq.get(&base).is_none_or(|&c| gen > c)
+    fn view_current(&self, base: u64, wgen: u64) -> bool {
+        self.cpu_seq.get(&base).is_none_or(|&c| wgen > c)
     }
 
     /// The mip tail of block-compressed texture `k` stored through a view
