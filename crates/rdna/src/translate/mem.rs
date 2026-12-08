@@ -2651,6 +2651,11 @@ fn image_with(tr: &mut T, ins: &Inst) -> R<()> {
                     NumClass::Uint => v,
                 });
             }
+            if matches!(class, NumClass::Float) && dmask & 7 == 7 {
+                for c in comps.iter_mut() {
+                    *c = finite_colour(tr, *c)?;
+                }
+            }
             let texel = e(tr.b.composite_construct(res_ty, None, comps))?;
             let mut act = tr.active()?;
             if let Some(k) = in_range {
@@ -3356,6 +3361,21 @@ fn compare_texels(tr: &mut T, ins: &Inst, image: Word, simg: Word, coord: Word, 
 // ---------------------------------------------------------------------------
 // Exports
 
+/// Experiment (RTX 3090: lit surfaces turning rainbow, pink or blue): a colour value about to be
+/// written to an image. NaN and infinity become 0; finite values are held within the largest
+/// value every channel of B10G11R11_UFLOAT can store. Tested on the bits, so that no compiler
+/// folds the test away.
+fn finite_colour(tr: &mut T, x: Word) -> R<Word> {
+    const MAX: f32 = 64512.0;
+    let bits = tr.to_u(x)?;
+    let exp = tr.u(0x7F80_0000);
+    let masked = e(tr.b.bitwise_and(tr.t.u32, None, bits, exp))?;
+    let non_finite = e(tr.b.i_equal(tr.t.bool_, None, masked, exp))?;
+    let (lo, hi, zero) = (tr.f(-MAX), tr.f(MAX), tr.f(0.0));
+    let held = tr.glsl3(tr.t.f32, GLOp::FClamp, x, lo, hi)?;
+    e(tr.b.select(tr.t.f32, None, non_finite, zero, held))
+}
+
 pub fn export(tr: &mut T, ins: &Inst) -> R<()> {
     let tgt = ins.exp_target();
     let en = ins.exp_en();
@@ -3429,9 +3449,10 @@ pub fn export(tr: &mut T, ins: &Inst) -> R<()> {
             };
             tr.mrt_mask |= 1 << tgt;
             let mut cs = Vec::new();
+            let hdr = matches!(mrt.export_format, 4 | 9);
             for c in comps {
                 cs.push(if ty == tr.t.v4f {
-                    c
+                    if hdr { finite_colour(tr, c)? } else { c }
                 } else {
                     let u = tr.to_u(c)?;
                     if ty == tr.t.v4i { tr.to_i(u)? } else { u }
