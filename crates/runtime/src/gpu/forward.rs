@@ -221,9 +221,18 @@ struct Held {
     hidden: Vec<u64>,
     /// Bumped at each change (this thread's view is cached by it and GEN).
     version: u64,
+    /// A parallel worker's chunk: the global entries as its chunk began, read instead of the
+    /// global ones (`chunk_hold_begin`): other threads change those meanwhile (an entry retired
+    /// after its batch while the destination's words still came back to guest memory, ended by
+    /// another queue's write) between a stage's check of its reads (`uncovered`: covered, no
+    /// wait) and the reads themselves, which then took guest memory's old words.
+    frozen: Option<Vec<Entry>>,
 }
 
 thread_local! {
+    /// Bumped at each frozen view's start (`chunk_hold_begin`), so that the thread's cached
+    /// copy (`with_local_span`) is made again for it.
+    static FROZEN_GEN: Cell<u64> = const { Cell::new(1 << 62) };
     static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
 }
 
@@ -284,14 +293,18 @@ pub fn chunk_hold_begin(before: &[(u64, u64)], seed: Option<&View>) {
         x.entries = v.entries.clone();
         x.hidden = v.hidden.clone();
     }
-    if COUNT.load(Ordering::Acquire) != 0 && !before.is_empty() {
-        for e in ENTRIES.read().iter() {
+    let g = ENTRIES.read();
+    if !before.is_empty() {
+        for e in g.iter() {
             let end = e.base + 4 * e.words.len() as u64;
             if before.iter().any(|&(a, n)| e.base < a + n && a < end) {
                 x.hidden.push(e.id);
             }
         }
     }
+    x.frozen = Some((*g).clone());
+    drop(g);
+    FROZEN_GEN.with(|f| f.set(f.get().wrapping_add(1 << 52)));
     HELD.with(|h| *h.borrow_mut() = Some(x));
 }
 
@@ -327,7 +340,7 @@ pub fn enable_here() {
 /// Whether reads on this thread may take forwarded words now (cheap).
 #[inline]
 pub fn active() -> bool {
-    (COUNT.load(Ordering::Acquire) != 0 || HELD.with(|h| h.borrow().as_ref().is_some_and(|x| !x.entries.is_empty()))) && HERE.with(|h| h.get())
+    (COUNT.load(Ordering::Acquire) != 0 || HELD.with(|h| h.borrow().as_ref().is_some_and(|x| !x.entries.is_empty() || x.frozen.as_ref().is_some_and(|f| !f.is_empty())))) && HERE.with(|h| h.get())
 }
 
 type LocalEntry = (u64, u64, Arc<[u32]>, Arc<[u32]>, Arc<[Arc<[u32]>]>);
@@ -353,8 +366,9 @@ fn before_copy(old: &[u32], earlier: &[Arc<[u32]>], k: usize, mem: u32) -> bool 
 /// per-view block).
 fn with_local_span<R>(f: impl FnOnce(&[LocalEntry], (u64, u64)) -> R) -> R {
     // A held view's own generation is mixed in (its entries and hidden ones).
-    let held_gen = HELD.with(|h| h.borrow().as_ref().map_or(0, |x| x.version.wrapping_add(1) << 40));
-    let generation = GEN.load(Ordering::Acquire) ^ held_gen;
+    let (held_gen, frozen) = HELD.with(|h| h.borrow().as_ref().map_or((0, false), |x| (x.version.wrapping_add(1) << 40, x.frozen.is_some())));
+    // (A frozen view changes only with its own version; FROZEN_GEN marks it apart from GEN's.)
+    let generation = if frozen { held_gen ^ FROZEN_GEN.with(|f| f.get()) } else { GEN.load(Ordering::Acquire) ^ held_gen };
     LOCAL.with(|l| {
         let mut l = l.borrow_mut();
         if l.0 != generation {
@@ -364,7 +378,7 @@ fn with_local_span<R>(f: impl FnOnce(&[LocalEntry], (u64, u64)) -> R) -> R {
                 Some(x) => x
                     .entries
                     .iter()
-                    .chain(g.iter().filter(|e| !x.hidden.contains(&e.id) && !x.entries.iter().any(|p| p.base < e.base + 4 * e.words.len() as u64 && e.base < p.base + 4 * p.words.len() as u64)))
+                    .chain(x.frozen.as_deref().unwrap_or(&g[..]).iter().filter(|e| !x.hidden.contains(&e.id) && !x.entries.iter().any(|p| p.base < e.base + 4 * e.words.len() as u64 && e.base < p.base + 4 * p.words.len() as u64)))
                     .map(|e| (e.base, 4 * e.words.len() as u64, e.words.clone(), e.old.clone(), e.earlier.clone()))
                     .collect(),
             });
@@ -383,12 +397,16 @@ fn drop_stale(base: u64) {
         let Some(x) = h.as_mut() else { return false };
         let before = x.entries.len();
         x.entries.retain(|e| e.base != base);
-        if x.entries.len() != before {
-            x.version += 1;
-            true
-        } else {
-            false
+        let mut hit = x.entries.len() != before;
+        if let Some(f) = x.frozen.as_mut() {
+            let n = f.len();
+            f.retain(|e| e.base != base);
+            hit |= f.len() != n;
         }
+        if hit {
+            x.version += 1;
+        }
+        hit
     });
     if in_held {
         STATS[8].fetch_add(1, Ordering::Relaxed);
@@ -491,7 +509,7 @@ pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
     // read while it changes can only miss a cover: the reads are then
     // waited for as without forwarding.)
     let (lo, hi) = (SPAN[0].load(Ordering::Acquire), SPAN[1].load(Ordering::Acquire));
-    let held = HELD.with(|h| h.borrow().as_ref().is_some_and(|x| x.entries.iter().any(|e| reads.iter().any(|&(a, n)| e.base < a + n && a < e.base + 4 * e.words.len() as u64))));
+    let held = HELD.with(|h| h.borrow().as_ref().is_some_and(|x| x.entries.iter().chain(x.frozen.iter().flatten()).any(|e| reads.iter().any(|&(a, n)| e.base < a + n && a < e.base + 4 * e.words.len() as u64))));
     if !held && !reads.iter().any(|&(a, n)| a < hi && lo < a + n) {
         return None;
     }
@@ -562,12 +580,15 @@ pub fn written(a: u64, n: u64) {
         let before = x.entries.len();
         x.entries.retain(|e| !hit(e.base, e.words.len()));
         let mut changed = x.entries.len() != before;
-        if COUNT.load(Ordering::Acquire) != 0 {
-            for e in ENTRIES.read().iter().filter(|e| hit(e.base, e.words.len())) {
-                if !x.hidden.contains(&e.id) {
-                    x.hidden.push(e.id);
-                    changed = true;
-                }
+        let ids: Vec<u64> = match x.frozen.as_ref() {
+            Some(f) => f.iter().filter(|e| hit(e.base, e.words.len())).map(|e| e.id).collect(),
+            None if COUNT.load(Ordering::Acquire) != 0 => ENTRIES.read().iter().filter(|e| hit(e.base, e.words.len())).map(|e| e.id).collect(),
+            None => Vec::new(),
+        };
+        for id in ids {
+            if !x.hidden.contains(&id) {
+                x.hidden.push(id);
+                changed = true;
             }
         }
         if changed {
