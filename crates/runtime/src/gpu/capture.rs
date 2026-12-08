@@ -36,7 +36,13 @@ pub fn arm_next() {
 }
 
 pub fn capturing() -> bool {
-    ACTIVE.try_lock().is_some_and(|g| g.is_some())
+    !RING_ON.load(Ordering::Relaxed) && ACTIVE.try_lock().is_some_and(|g| g.is_some())
+}
+
+/// Whether draws and dispatches are to be noted (`draw`, `dispatch`): a frame capture, or the
+/// ring's light records, which leave execution as it is (`capturing` stays false for them).
+pub fn text_hooks() -> bool {
+    RING_ON.load(Ordering::Relaxed) || capturing()
 }
 
 /// A frame is being captured (set and cleared with `ACTIVE`'s capture):
@@ -96,7 +102,6 @@ pub fn on_flip(flip: u64) {
             }
         }
         *g = Some(Capture { flip, text: format!("# frame after flip {flip}\n"), shaders: BTreeSet::new(), events: 0, textures: Default::default() });
-        CAPTURE_ON.store(true, Ordering::SeqCst);
         return;
     }
     if let Some(c) = g.take() {
@@ -716,6 +721,25 @@ pub fn draw(cp: &Cp, what: &str) {
     c.events += 1;
     let mut s = String::new();
     let ctx = |a: u32| cp.reg(Space::Ctx, (a - 0x28000) / 4);
+    if RING_ON.load(Ordering::Relaxed) {
+        // The ring's light record: the draw, its programs and its targets.
+        let _ = writeln!(
+            s,
+            "draw #{} [{}] {what} -> {} | ps {:#x} es {:#x} | z {:#x} view {:#x} dctl {:#x} | cb0 {:#x} mask {:#x}",
+            c.events,
+            cp.name,
+            cp.last_draw,
+            sh_addr(cp, 0x08),
+            sh_addr(cp, 0xC8),
+            (ctx(0x28048) as u64) << 8,
+            ctx(0x28008),
+            ctx(0x28800),
+            (ctx(0x28C60) as u64) << 8,
+            ctx(0x28238)
+        );
+        c.text.push_str(&s);
+        return;
+    }
     let _ = writeln!(
         s,
         "draw #{} [{}] {what} prim {} stages {:#x} ge_cntl {:#x} -> {}",
@@ -951,6 +975,10 @@ pub fn dispatch(cp: &Cp, what: &str) {
     let mut g = ACTIVE.lock();
     let Some(c) = g.as_mut() else { return };
     c.events += 1;
+    if RING_ON.load(Ordering::Relaxed) {
+        let _ = writeln!(c.text, "dispatch #{} [{}] {what} | cs {:#x}", c.events, cp.name, sh_addr(cp, 0x20C));
+        return;
+    }
     let mut s = String::new();
     let _ = writeln!(
         s,

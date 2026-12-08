@@ -6800,7 +6800,7 @@ impl Cp {
                         e.add_args_check(aa, &w, vs);
                     }
                 }
-                if super::capture::capturing() {
+                if super::capture::text_hooks() {
                     let what = match opcode {
                         op::DRAW_INDEX_2 => format!(
                             "DRAW_INDEX_2 count {} index {:#x} type {} instances {}",
@@ -6945,7 +6945,7 @@ impl Cp {
                         e.flush();
                     }
                 }
-                if super::capture::capturing() {
+                if super::capture::text_hooks() {
                     let what = if opcode == op::DISPATCH_DIRECT {
                         format!("DISPATCH_DIRECT {}x{}x{} initiator {:#x}", p(0), p(1), p(2), p(3))
                     } else {
