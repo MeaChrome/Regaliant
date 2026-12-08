@@ -142,7 +142,7 @@ pub mod tune {
         Tunable { name: "frame_cap", env: "DS_FRAME_CAP", default: 0, value: AtomicU64::new(UNSET) },
         Tunable { name: "scrub_ms", env: "DS_SCRUB_MS", default: 10, value: AtomicU64::new(UNSET) },
         Tunable { name: "skip_steps", env: "DS_SKIP_STEPS", default: 0, value: AtomicU64::new(UNSET) },
-        Tunable { name: "stencil_export", env: "DS_STENCIL_EXPORT", default: 0, value: AtomicU64::new(UNSET) },
+        Tunable { name: "stencil_export", env: "DS_STENCIL_EXPORT", default: 1, value: AtomicU64::new(UNSET) },
         Tunable { name: "shadow_share_min", env: "DS_SHADOW_SHARE_MIN", default: 16384, value: AtomicU64::new(UNSET) },
         Tunable { name: "past_runs", env: "DS_PAST_RUNS", default: 1, value: AtomicU64::new(UNSET) },
         Tunable { name: "past_drop", env: "DS_PAST_DROP", default: 0, value: AtomicU64::new(UNSET) },
@@ -1296,8 +1296,12 @@ pub mod tune {
 
     /// Draws whose pixel shader exports the stencil test value (the device
     /// has no stencil export): 0 use the register's test value as the
-    /// reference, 1 use 0 (diagnosis: what the marking those draws write
-    /// changes on screen).
+    /// reference, 1 (the default since 2026-12-08) use 0. With the register's
+    /// value (0xFF) the IBL lighting pass (`iblfullscreen`, which reads the
+    /// stencil plane to pick a material's decode) turned those materials'
+    /// pixels (ivy, branches, mossy walls, the first boss's room) into rainbow
+    /// noise of values up to ~14000, spread by bloom into pink fog; with 0 a
+    /// play from the start to the first boss showed none.
     #[inline]
     pub fn stencil_export() -> u64 {
         get(109)

@@ -1,0 +1,40 @@
+name: Test build (Windows)
+
+on:
+  push:
+    branches: ['experiment/**', 'fix/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup show
+          cargo build --profile release-lto --locked -p dsport -p launcher
+      - name: Collect programs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target\release-lto\dsport.exe out\regaliant.exe
+          Copy-Item target\release-lto\regaliant-launcher.exe out\
+          Copy-Item LICENSE out\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Regaliant-test
+          path: out
+      - name: Put the programs on branch builds/<branch>
+        shell: bash
+        run: |
+          cd out && git init -q -b main && git add regaliant.exe regaliant-launcher.exe
+          git -c user.name=ci -c user.email=ci@localhost commit -qm "build ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" "main:builds/${GITHUB_REF_NAME}"

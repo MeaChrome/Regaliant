@@ -174,14 +174,16 @@ static CTX: OnceLock<Ctx> = OnceLock::new();
 static SUBGROUP_MODES_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether the chosen device is a design the translation's subgroup modes were checked on: NVIDIA's
-/// before Blackwell (PCI device ids below 0x2B80: the RTX 40 series and older; the RTX 50 series
-/// starts at 0x2B80). Their tests ran on an RTX 4090 and an RTX 4070 SUPER.
+/// Ada Lovelace, the RTX 40 series (PCI device ids 0x2680 to 0x2B7F; the RTX 50 series starts at
+/// 0x2B80). Their tests ran on an RTX 4090 and an RTX 4070 SUPER. Until 2026-12-08 every NVIDIA
+/// design before Blackwell counted: on an RTX 3090 (Ampere, 0x2204) the tower in the tutorial
+/// flickered strongly, gone with the portable modes, maximal reconvergence and NaN preservation.
 pub fn subgroup_modes_checked() -> bool {
     SUBGROUP_MODES_CHECKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn modes_checked_on(vendor: u32, device: u32) -> bool {
-    vendor == 0x10de && device < 0x2b80
+    vendor == 0x10de && (0x2680..0x2b80).contains(&device)
 }
 
 /// Translated shaders declare maximal reconvergence (`exec::module_code`); set when the device is
