@@ -144,7 +144,7 @@ pub mod tune {
         Tunable { name: "skip_steps", env: "DS_SKIP_STEPS", default: 0, value: AtomicU64::new(UNSET) },
         Tunable { name: "stencil_export", env: "DS_STENCIL_EXPORT", default: 1, value: AtomicU64::new(UNSET) },
         Tunable { name: "shadow_share_min", env: "DS_SHADOW_SHARE_MIN", default: 16384, value: AtomicU64::new(UNSET) },
-        Tunable { name: "past_runs", env: "DS_PAST_RUNS", default: 0, value: AtomicU64::new(UNSET) },
+        Tunable { name: "past_runs", env: "DS_PAST_RUNS", default: 1, value: AtomicU64::new(UNSET) },
         Tunable { name: "past_drop", env: "DS_PAST_DROP", default: 0, value: AtomicU64::new(UNSET) },
         Tunable { name: "acm_reverb", env: "DS_ACM_REVERB", default: 1, value: AtomicU64::new(UNSET) },
         Tunable { name: "trace_waits", env: "DS_TRACE_WAITS_N", default: 0, value: AtomicU64::new(UNSET) },
@@ -1318,11 +1318,8 @@ pub mod tune {
     /// The graphics command processor records past its parallel runs
     /// before collecting their chunks (`Cp::past_start`): its batches after
     /// a run held until a stop (at the latest its submission's end), then
-    /// submitted after the chunks' or dropped and recorded again (+0.8% at
-    /// the gate, FINDINGS.md 2026-10-23); 0 off (default since 2026-12-08:
-    /// on, the start of 1-1 and the boss room flashed lit for one frame
-    /// every 5-60 s on an RTX 3090, ivy and path edges a local light's
-    /// shadow should hide; off, none in 2+ minutes of a flicker trap).
+    /// submitted after the chunks' or dropped and recorded again (default;
+    /// +0.8% at the gate, FINDINGS.md 2026-10-23); 0 off.
     #[inline]
     pub fn past_runs() -> bool {
         get(111) != 0
