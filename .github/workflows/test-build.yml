@@ -1,0 +1,34 @@
+name: Test build (Windows)
+
+on:
+  push:
+    branches: ['experiment/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup show
+          cargo build --profile release-lto --locked -p dsport -p launcher
+      - name: Collect programs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target\release-lto\dsport.exe out\regaliant.exe
+          Copy-Item target\release-lto\regaliant-launcher.exe out\
+          Copy-Item LICENSE out\
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Regaliant-test
+          path: out

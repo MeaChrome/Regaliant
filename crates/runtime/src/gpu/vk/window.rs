@@ -677,6 +677,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return 0;
             }
+            if wp as u16 == VK_F9_CODE {
+                // F9 (diagnosis): the next frame captured, with the images each of its
+                // dispatches writes (`gpu::capture`) into the run directory.
+                if (lp >> 30) & 1 == 0 {
+                    crate::info!("F9: capturing the next frame with its dispatches' images");
+                    crate::gpu::capture::set_dispatch_dumps(true);
+                    crate::gpu::capture::arm_next();
+                }
+                return 0;
+            }
             if wp as u16 == VK_F10_CODE {
                 // F10: the next 60 frames saved (a glitch as it happens); Ctrl+F10: every
                 // thread's wait and stack written to the log (a hang the game still draws
@@ -791,6 +801,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 const VK_F1_CODE: u16 = 0x70;
 const VK_F4_CODE: u16 = 0x73;
 const VK_F11_CODE: u16 = 0x7A;
+const VK_F9_CODE: u16 = 0x78;
 const VK_F10_CODE: u16 = 0x79;
 const VK_RETURN_CODE: u16 = 0x0D;
 
