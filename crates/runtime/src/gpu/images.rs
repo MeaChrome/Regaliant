@@ -5708,6 +5708,17 @@ impl Images {
                     seq = seq.max(tail_gen);
                 }
             }
+            // A tail view alone is no refresh: the tail is copied only with chain mips written
+            // since the last copy, by the same encode. A view the title's texture encoders left
+            // at this address for an earlier texture outlives it (GPU-written pages carry no
+            // CPU write marks), and a texture streamed in there later from the CPU took that
+            // texture's tail blocks: a reflection probe cube (BC6H, 512x512) got mips 2..6 from
+            // a 64x64 tail view written 10 minutes before for a BC7 texture, and the IBL
+            // lighting pass drew rainbow noise up to ~14000 there (pink fog with bloom; the
+            // tutorial's stained glass windows and cauldron, 2026-12-08).
+            if mips.is_empty() {
+                tail_mips.clear();
+            }
             if mips.is_empty() && tail_mips.is_empty() {
                 continue;
             }
