@@ -830,16 +830,25 @@ pub struct Trap {
     /// The flip whose next frame is the comparison ("after") frame.
     after_of: Option<u64>,
     frames: u64,
+    /// F6: every frame also captured as text (`capture::ring_set`), the last ones written with
+    /// a catch.
+    ring: bool,
 }
 
 pub static TRAP: Mutex<Option<Trap>> = Mutex::new(None);
 
-pub fn trap_hotkey() {
+pub fn trap_hotkey(ring: bool) {
     let mut g = TRAP.lock();
-    if g.take().is_some() {
+    if let Some(t) = g.take() {
+        if t.ring {
+            crate::gpu::capture::ring_set(false);
+        }
         crate::info!("F7: flicker trap disarmed");
     } else {
-        *g = Some(Trap { hist: VecDeque::new(), after_of: None, frames: 0 });
+        if ring {
+            crate::gpu::capture::ring_set(true);
+        }
+        *g = Some(Trap { hist: VecDeque::new(), after_of: None, frames: 0, ring });
         crate::info!("F7: flicker trap armed (a frame brighter than the 15 before it: its targets saved as trap_<flip>_flicker)");
     }
 }
@@ -883,7 +892,12 @@ fn trap_frame(b: &DisplayBuffer, flip: u64) {
     let Some(t) = g.as_mut() else { return };
     t.frames += 1;
     if let Some(f) = t.after_of.take() {
+        let ring = t.ring;
         drop(g);
+        if ring {
+            crate::gpu::capture::ring_dump(&dir.join(format!("trap_{f}_frames_after")));
+            crate::gpu::capture::ring_set(false);
+        }
         save(&format!("{f}_after"), &rgba);
         crate::info!("F7: flicker trap done (flip {flip}: mean {mean:.2}); F7 arms it again");
         *TRAP.lock() = None;
@@ -899,7 +913,11 @@ fn trap_frame(b: &DisplayBuffer, flip: u64) {
         if mean > m * 1.05 && mean - m > 1.0 {
             crate::info!("F7: flicker caught at flip {flip}: mean brightness {mean:.2}, median of the 15 frames before {m:.2}");
             t.after_of = Some(flip);
+            let ring = t.ring;
             drop(g);
+            if ring {
+                crate::gpu::capture::ring_dump(&dir.join(format!("trap_{flip}_frames")));
+            }
             save(&format!("{flip}_flicker"), &rgba);
             return;
         }

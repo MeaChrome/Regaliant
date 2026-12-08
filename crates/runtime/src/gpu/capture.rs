@@ -55,9 +55,50 @@ pub fn flips() -> u64 {
     FLIPS.load(Ordering::Relaxed)
 }
 
+/// Ring capture (diagnosis, with the F6 flicker trap): every frame captured as text only, the
+/// last few kept in memory (`RING`) instead of written; `ring_dump` writes them.
+static RING_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RING: Mutex<std::collections::VecDeque<(u64, String)>> = Mutex::new(std::collections::VecDeque::new());
+
+pub fn ring_set(on: bool) {
+    RING_ON.store(on, Ordering::SeqCst);
+    if !on {
+        *ACTIVE.lock() = None;
+        CAPTURE_ON.store(false, Ordering::SeqCst);
+        RING.lock().clear();
+    }
+    crate::info!("capture ring {}", if on { "on: every frame captured (text), the last 4 kept" } else { "off" });
+}
+
+/// Writes the frames the ring holds to `dir` as `capture-<flip>.txt`; how many.
+pub fn ring_dump(dir: &std::path::Path) -> usize {
+    let frames: Vec<(u64, String)> = RING.lock().iter().cloned().collect();
+    let _ = std::fs::create_dir_all(dir);
+    let mut n = 0;
+    for (f, text) in &frames {
+        if std::fs::write(dir.join(format!("capture-{f}.txt")), text).is_ok() {
+            n += 1;
+        }
+    }
+    crate::info!("capture ring: {n} frame(s) ({:?}) written to {}", frames.iter().map(|x| x.0).collect::<Vec<_>>(), dir.display());
+    n
+}
+
 pub fn on_flip(flip: u64) {
     FLIPS.store(flip, Ordering::Relaxed);
     let mut g = ACTIVE.lock();
+    if RING_ON.load(Ordering::SeqCst) {
+        if let Some(c) = g.take() {
+            let mut r = RING.lock();
+            r.push_back((c.flip, c.text));
+            while r.len() > 4 {
+                r.pop_front();
+            }
+        }
+        *g = Some(Capture { flip, text: format!("# frame after flip {flip}\n"), shaders: BTreeSet::new(), events: 0, textures: Default::default() });
+        CAPTURE_ON.store(true, Ordering::SeqCst);
+        return;
+    }
     if let Some(c) = g.take() {
         // Consecutive captures: text only (no texture, target or draw dumps).
         let more = MORE.load(Ordering::SeqCst);
