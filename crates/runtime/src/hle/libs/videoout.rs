@@ -820,7 +820,98 @@ pub fn wait_shots() {
 /// at each of them (`Images::probe_used`).
 pub static PROBE: Mutex<Option<(u32, f32, f32)>> = Mutex::new(None);
 
+/// The flicker trap (F7, diagnosis of one-frame lighting flicker): every presented frame's mean
+/// brightness is measured; a frame clearly brighter than the median of the 15 before it has its
+/// render targets (with depth, stencil and `stats.txt`) written to `trap_<flip>_flicker`, and the
+/// frame after it to `trap_<flip>_after`, with both frames as PNG. One catch per press; F7 again
+/// disarms.
+pub struct Trap {
+    hist: VecDeque<f32>,
+    /// The flip whose next frame is the comparison ("after") frame.
+    after_of: Option<u64>,
+    frames: u64,
+}
+
+pub static TRAP: Mutex<Option<Trap>> = Mutex::new(None);
+
+pub fn trap_hotkey() {
+    let mut g = TRAP.lock();
+    if g.take().is_some() {
+        crate::info!("F7: flicker trap disarmed");
+    } else {
+        *g = Some(Trap { hist: VecDeque::new(), after_of: None, frames: 0 });
+        crate::info!("F7: flicker trap armed (a frame brighter than the 15 before it: its targets saved as trap_<flip>_flicker)");
+    }
+}
+
+fn trap_frame(b: &DisplayBuffer, flip: u64) {
+    if TRAP.lock().is_none() {
+        return;
+    }
+    if crate::gpu::vk::try_ctx().is_none() || !crate::gpu::exec::enabled() {
+        return;
+    }
+    let Ok((raw, format, w, h)) = crate::gpu::images::with(|im| -> Result<(Vec<u8>, ash::vk::Format, u32, u32), String> {
+        let (image, format, w, h) = im.rendered_at(b.addr, registered_size(b)).ok_or("nothing rendered")?;
+        Ok((im.read_back(image, format, w, h)?, format, w, h))
+    }) else {
+        return;
+    };
+    let Some(rgba) = crate::gpu::images::to_rgba8(format, &raw) else { return };
+    // Mean luma over every 4th pixel of every 4th row.
+    let (mut sum, mut n) = (0f64, 0u64);
+    for y in (0..h).step_by(4) {
+        for x in (0..w).step_by(4) {
+            let i = ((y * w + x) * 4) as usize;
+            sum += 0.2126 * rgba[i] as f64 + 0.7152 * rgba[i + 1] as f64 + 0.0722 * rgba[i + 2] as f64;
+            n += 1;
+        }
+    }
+    let mean = (sum / n.max(1) as f64) as f32;
+    let dir = match crate::run_dir() {
+        Some(d) => d,
+        None => return,
+    };
+    let save = |tag: &str, rgba: &[u8]| {
+        let d = dir.join(format!("trap_{tag}"));
+        let t = std::time::Instant::now();
+        let k = crate::gpu::images::with(|im| im.dump_targets(&d));
+        let _ = std::fs::write(d.join("frame.png"), crate::gpu::png::encode(w, h, rgba));
+        crate::info!("F7: {k} render targets of flip {flip} written to {} ({} ms)", d.display(), t.elapsed().as_millis());
+    };
+    let mut g = TRAP.lock();
+    let Some(t) = g.as_mut() else { return };
+    t.frames += 1;
+    if let Some(f) = t.after_of.take() {
+        drop(g);
+        save(&format!("{f}_after"), &rgba);
+        crate::info!("F7: flicker trap done (flip {flip}: mean {mean:.2}); F7 arms it again");
+        *TRAP.lock() = None;
+        return;
+    }
+    let mut sorted: Vec<f32> = t.hist.iter().copied().collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let median = sorted.get(sorted.len() / 2).copied();
+    if t.frames % 600 == 0 {
+        crate::info!("F7: flicker trap watching: flip {flip} mean {mean:.2}, median of the last frames {:.2}", median.unwrap_or(mean));
+    }
+    if let Some(m) = median.filter(|_| t.hist.len() >= 15) {
+        if mean > m * 1.05 && mean - m > 1.0 {
+            crate::info!("F7: flicker caught at flip {flip}: mean brightness {mean:.2}, median of the 15 frames before {m:.2}");
+            t.after_of = Some(flip);
+            drop(g);
+            save(&format!("{flip}_flicker"), &rgba);
+            return;
+        }
+    }
+    t.hist.push_back(mean);
+    if t.hist.len() > 15 {
+        t.hist.pop_front();
+    }
+}
+
 fn maybe_screenshot(b: &DisplayBuffer, flip: u64) {
+    trap_frame(b, flip);
     let probe = {
         let mut g = PROBE.lock();
         let r = *g;

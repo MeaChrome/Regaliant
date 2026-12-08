@@ -677,6 +677,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 return 0;
             }
+            if wp as u16 == VK_F7_CODE {
+                // F7 (diagnosis): the flicker trap (`videoout::trap_hotkey`).
+                if (lp >> 30) & 1 == 0 {
+                    crate::hle::libs::videoout::trap_hotkey();
+                }
+                return 0;
+            }
             if wp as u16 == VK_F9_CODE {
                 // F9 (diagnosis): the next frame captured, with the images each of its
                 // dispatches writes (`gpu::capture`) into the run directory.
@@ -801,6 +808,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 const VK_F1_CODE: u16 = 0x70;
 const VK_F4_CODE: u16 = 0x73;
 const VK_F11_CODE: u16 = 0x7A;
+const VK_F7_CODE: u16 = 0x76;
 const VK_F9_CODE: u16 = 0x78;
 const VK_F10_CODE: u16 = 0x79;
 const VK_RETURN_CODE: u16 = 0x0D;
