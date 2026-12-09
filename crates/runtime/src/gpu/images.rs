@@ -2472,6 +2472,12 @@ pub struct Images {
     pub upload_ns: u64,
     /// Counts storage-image bindings (write generations).
     write_seq: u64,
+    /// By guest address: the flip of the last storage binding of an image there, and the
+    /// write generation (`write_seq`) by which guest memory there took newer bytes from the
+    /// CPU than any storage view written before it (`note_cpu_bytes`): block views older
+    /// than that are not copied into block-compressed textures (`block_copies`).
+    storage_frame: HashMap<u64, u64>,
+    cpu_seq: HashMap<u64, u64>,
     /// GPU-owned images with a known guest span, by address (see
     /// `note_overwrites`), the largest span, and how many are marked.
     owned: std::collections::BTreeMap<u64, Vec<ImageKey>>,
@@ -3641,7 +3647,7 @@ pub fn with<R>(f: impl FnOnce(&mut Images) -> R) -> R {
             let cmd = c.device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1)).expect("image cmd")[0];
             let fence = c.device.create_fence(&vk::FenceCreateInfo::default(), None).expect("image fence");
             let qp = upload_stamps();
-            *g = Some(Images { qp, map: HashMap::default(), by_base: HashMap::default(), gpu_bases: Default::default(), stencil_of: HashMap::default(), meta_of: Default::default(), meta_now: HashMap::default(), last_note: None, note_gen: 0, view_memo: memo_map(), key_memo: memo_map(), pending_clears: HashMap::default(), samplers: HashMap::default(), pool, cmd, fence, inflight: Default::default(), spare_cmds: Vec::new(), detile_free: Vec::new(), copy_pool: vk::CommandPool::null(), copy_spare: Vec::new(), copy_timeline: vk::Semaphore::null(), copy_value: 0, reported: HashMap::default(), uploads: 0, reuploads: 0, upload_bytes: 0, upload_ns: 0, write_seq: 0, owned: Default::default(), max_span: 0, pending_overwrites: 0, overwritten_keys: Default::default(), pending_change: 0, pending_published: 0, scrub_keys: Vec::new(), scrub_gen: 0, scrub_at: 0, overwrite_clears: 0, overwrite_uploads: 0, partial_seen: Default::default(), dummies: HashMap::default(), depth_grows: 0, depth_feeds: Default::default(), refreshing: HashMap::default() });
+            *g = Some(Images { qp, map: HashMap::default(), by_base: HashMap::default(), gpu_bases: Default::default(), stencil_of: HashMap::default(), meta_of: Default::default(), meta_now: HashMap::default(), last_note: None, note_gen: 0, view_memo: memo_map(), key_memo: memo_map(), pending_clears: HashMap::default(), samplers: HashMap::default(), pool, cmd, fence, inflight: Default::default(), spare_cmds: Vec::new(), detile_free: Vec::new(), copy_pool: vk::CommandPool::null(), copy_spare: Vec::new(), copy_timeline: vk::Semaphore::null(), copy_value: 0, reported: HashMap::default(), uploads: 0, reuploads: 0, upload_bytes: 0, upload_ns: 0, write_seq: 0, storage_frame: HashMap::default(), cpu_seq: HashMap::default(), owned: Default::default(), max_span: 0, pending_overwrites: 0, overwritten_keys: Default::default(), pending_change: 0, pending_published: 0, scrub_keys: Vec::new(), scrub_gen: 0, scrub_at: 0, overwrite_clears: 0, overwrite_uploads: 0, partial_seen: Default::default(), dummies: HashMap::default(), depth_grows: 0, depth_feeds: Default::default(), refreshing: HashMap::default() });
         }
     }
     let im = g.as_mut().unwrap();
@@ -5629,6 +5635,28 @@ impl Images {
         out
     }
 
+    /// Guest memory at `base` took bytes from the CPU (`written`: a re-upload for a CPU write or
+    /// a file read) or a texture there was uploaded from it: storage views there written before
+    /// stop being block sources (`block_copies`, `tail_blocks`). An upload counts only when the
+    /// last storage view there was bound over 2 s ago: a texture the title's encoders just wrote
+    /// is created at its first use after them, from guest memory that never held their blocks.
+    /// (2026-12-08: a 256x256 BC6H texture streamed from the CPU at an address where the boot's
+    /// texture transcoder had written a 64x64 view two minutes before took mip 0 and the tail
+    /// from those stale views: pink clouds in the boss room of 1-1 again.)
+    fn note_cpu_bytes(&mut self, base: u64, written: bool) {
+        let Some(&at) = self.storage_frame.get(&base) else { return };
+        let now = super::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+        if written || now.saturating_sub(at) > 120 {
+            self.cpu_seq.insert(base, self.write_seq);
+        }
+    }
+
+    /// Whether a storage view at `base` written at generation `wgen` is newer than the CPU's
+    /// bytes there (`note_cpu_bytes`).
+    fn view_current(&self, base: u64, wgen: u64) -> bool {
+        self.cpu_seq.get(&base).is_none_or(|&c| wgen > c)
+    }
+
     /// The mip tail of block-compressed texture `k` stored through a view
     /// of the tail block (`BlockCopy::tail`), newer than its last copy: the
     /// view, its write generation and the tail mips with whole blocks.
@@ -5653,7 +5681,7 @@ impl Images {
             .flatten()
             .filter_map(|kk| self.map.get(kk))
             .filter(|i| i.gpu_written && !is_compressed(i.key.format) && !i.key.ty3d && i.key.levels == 1)
-            .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == lay.block_w && i.key.height == lay.block_h && i.write_gen > dst.block_gen)
+            .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == lay.block_w && i.key.height == lay.block_h && i.write_gen > dst.block_gen && self.view_current(k.base, i.write_gen))
             .max_by_key(|i| i.write_gen)?;
         Some((src.image, src.write_gen, regions))
     }
@@ -5678,7 +5706,7 @@ impl Images {
                 .flatten()
                 .filter_map(|kk| self.map.get(kk))
                 .filter(|i| i.gpu_written && !is_compressed(i.key.format) && !i.key.ty3d)
-                .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == bw && i.key.height == bh && i.write_gen > dst.block_gen)
+                .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == bw && i.key.height == bh && i.write_gen > dst.block_gen && self.view_current(k.base, i.write_gen))
                 .max_by_key(|i| i.write_gen);
             let tail = if super::tune::block_tails() { self.tail_blocks(k, dst, bytes) } else { None };
             if src.is_none() && tail.is_none() {
@@ -5707,6 +5735,17 @@ impl Images {
                     tail_mips.push(m);
                     seq = seq.max(tail_gen);
                 }
+            }
+            // A tail view alone is no refresh: the tail is copied only with chain mips written
+            // since the last copy, by the same encode. A view the title's texture encoders left
+            // at this address for an earlier texture outlives it (GPU-written pages carry no
+            // CPU write marks), and a texture streamed in there later from the CPU took that
+            // texture's tail blocks: a reflection probe cube (BC6H, 512x512) got mips 2..6 from
+            // a 64x64 tail view written 10 minutes before for a BC7 texture, and the IBL
+            // lighting pass drew rainbow noise up to ~14000 there (pink fog with bloom; the
+            // tutorial's stained glass windows and cauldron, 2026-12-08).
+            if mips.is_empty() {
+                tail_mips.clear();
             }
             if mips.is_empty() && tail_mips.is_empty() {
                 continue;
@@ -6158,6 +6197,7 @@ impl Images {
             REFRESH_JOBS.with(|j| j.borrow_mut().push(RefreshJob { key, image, t: *t, region, range: (t.base, n), parts: None, all: true, cause: 0, remap: None, wait, first: true, keep: Vec::new() }));
             self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: false, source: Some(region), source_gen: super::track::gen_of(region), hashes: [0; SLICES], checked_frame: frame, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(frame) });
             self.note_layout(key, t);
+            self.note_cpu_bytes(t.base, false);
             return Ok(key);
         }
         let ts = timed();
@@ -6210,6 +6250,7 @@ impl Images {
         }
         self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: false, source: region, source_gen: region.and_then(super::track::gen_of), hashes, checked_frame: frame, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(frame) });
         self.note_layout(key, t);
+        self.note_cpu_bytes(t.base, false);
         Ok(key)
     }
 
@@ -6713,6 +6754,7 @@ impl Images {
             if slice_hash(b, n, s) != img.hashes[s] {
                 self.reuploads += 1;
                 self.report(format!("texture {:#x} {}x{} re-uploaded (CPU write)", t.base, t.width, t.height));
+                self.note_cpu_bytes(t.base, true);
                 REUPLOAD_CAUSE.with(|c| c.set(4));
                 // (`DS_SKIP_REUPLOADS`: timing only, the image keeps its contents.)
                 let r = self.upload_parts(image, key, t, Some(&[]), false);
@@ -6743,6 +6785,9 @@ impl Images {
                 super::track::Why::None => "?",
             });
             self.report(msg);
+            if matches!(why, super::track::Why::Fault(_) | super::track::Why::Written(_) | super::track::Why::Sampled | super::track::Why::HostWrite(_)) {
+                self.note_cpu_bytes(t.base, true);
+            }
             let t0 = std::time::Instant::now();
             REUPLOAD_CAUSE.with(|c| {
                 c.set(match why {
@@ -8075,6 +8120,7 @@ impl Images {
         let vkey = (fmt, vt, t.base_level, levels.saturating_sub(t.base_level).max(1), base_layer, layer_count, swz, storage as u8 | (stencil as u8) << 1);
         if storage {
             self.write_seq += 1;
+            self.storage_frame.insert(key.base, super::FRAMES.load(std::sync::atomic::Ordering::Relaxed));
         }
         let seq = self.write_seq;
         if storage && matches!(key.format, vk::Format::R32_SFLOAT | vk::Format::R16_UNORM) && self.depth_feeds.insert(key.base) {
