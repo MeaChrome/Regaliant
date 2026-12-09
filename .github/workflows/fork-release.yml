@@ -1,12 +1,14 @@
 name: Fork release (Windows)
 
-# A tag v<version>-fork.<n> builds the two programs and publishes them as a GitHub release of this
-# fork: Regaliant-<tag>.zip with regaliant.exe, regaliant-launcher.exe, README-FORK.md, LICENSE and
+# A push to a release/** branch builds the two programs and publishes them as a GitHub release of
+# this fork, tagged as .github/fork-tag names (the tag made by the release at the pushed commit;
+# a tag that has a release already is left alone): Regaliant-<tag>.zip with regaliant.exe, regaliant-launcher.exe, README-FORK.md, LICENSE and
 # THIRD_PARTY_NOTICES.txt (no game files, no upscalers: players keep those of the official release).
 
 on:
   push:
-    tags: ['v*-fork*']
+    branches: ['release/**']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -17,6 +19,16 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - name: The release's tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(head -n1 .github/fork-tag | tr -d '\r ')
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $tag exists already: bump .github/fork-tag for a new one"; exit 1
+          fi
       - name: Build
         shell: pwsh
         run: |
@@ -29,7 +41,7 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $name = "Regaliant-$env:GITHUB_REF_NAME"
+          $name = "Regaliant-$env:TAG"
           New-Item -ItemType Directory "out\$name" | Out-Null
           Copy-Item target\release-lto\dsport.exe "out\$name\regaliant.exe"
           Copy-Item target\release-lto\regaliant-launcher.exe "out\$name\"
@@ -41,7 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          name="Regaliant-${GITHUB_REF_NAME}"
+          name="Regaliant-${TAG}"
           { cat README-FORK.md; echo; echo '---'; echo; cat out/sha256.txt; } > out/notes.md
-          gh release create "$GITHUB_REF_NAME" "out/$name.zip" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$TAG" "out/$name.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Regaliant 0.1.10 (Fork: Fixes für pinke Nebel und Turm-Flimmern)" --notes-file out/notes.md
