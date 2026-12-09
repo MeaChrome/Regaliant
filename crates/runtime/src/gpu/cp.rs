@@ -3981,15 +3981,6 @@ impl Cp {
         let mut approved: Vec<u64> = passed.iter().map(|w| w.0).chain(own_waits.iter().copied()).collect();
         approved.sort_unstable();
         run.passed_waits = std::sync::Arc::from(approved);
-        // Forwarded copies: the chunks see this command processor's held view as of now, and
-        // its own view (past the run, after it in program order) loses the entries the run's
-        // CP writes end (`forward::written` hides them there).
-        run.fwd = super::forward::view_here();
-        if super::forward::held() {
-            for w in &cp_writes {
-                super::forward::written(w.1, w.2);
-            }
-        }
         run.cp_writes = std::sync::Arc::from(cp_writes);
         if held_run {
             if let (Some(e), Some(w)) = (self.exec.as_ref(), self.past_wait.as_deref_mut()) {
