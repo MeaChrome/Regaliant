@@ -401,7 +401,7 @@ pub fn word_or(addr: u64, mem: u32) -> u32 {
         })
     });
     let (got, id) = match hit {
-        Some((_, w, known, id)) if mem == w || known => {
+        Some((_, w, known, id)) if mem == w || known || in_chunk() => {
             STATS[3].fetch_add(1, Ordering::Relaxed);
             (w, Some(id))
         }
@@ -431,6 +431,7 @@ pub fn overlay(addr: u64, out: &mut [u32]) {
     let end = addr + 4 * out.len() as u64;
     let mut stale = Vec::new();
     let mut served: Vec<(u64, u64, u64)> = Vec::new();
+    let planned = in_chunk();
     let n = with_local_span(|v, (lo, hi)| {
         if end <= lo || hi <= addr {
             return 0;
@@ -441,7 +442,7 @@ pub fn overlay(addr: u64, out: &mut [u32]) {
             if lo >= hi {
                 continue;
             }
-            let ok = (lo..hi).step_by(4).all(|a| {
+            let ok = planned || (lo..hi).step_by(4).all(|a| {
                 let (i, k) = (((a - addr) / 4) as usize, ((a - base) / 4) as usize);
                 out[i] == words[k] || before_copy(old, earlier, k, out[i])
             });
@@ -530,6 +531,16 @@ pub fn chunk_view(v: Option<Arc<PlanView>>) {
             (p, e, span)
         })
     });
+}
+
+/// Whether this thread records a parallel chunk (`chunk_view`): it takes its run's planned
+/// words whatever guest memory holds. The GPU runs ahead of the recording, so guest memory can
+/// already hold a later copy's words (or another view's): neither the entry's old nor an
+/// earlier copy's, those dropped the entry as the title's rewrite and the chunk took them
+/// (2026-12-11, `DS_FWD_CHECK=1`: the flashes stayed with the planned view alone).
+#[inline]
+fn in_chunk() -> bool {
+    CHUNK_PLAN.with(|c| c.borrow().is_some())
 }
 
 #[inline]
