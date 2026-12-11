@@ -3981,6 +3981,7 @@ impl Cp {
         let mut approved: Vec<u64> = passed.iter().map(|w| w.0).chain(own_waits.iter().copied()).collect();
         approved.sort_unstable();
         run.passed_waits = std::sync::Arc::from(approved);
+        run.fwd_plan = super::forward::plan_view();
         run.cp_writes = std::sync::Arc::from(cp_writes);
         if held_run {
             if let (Some(e), Some(w)) = (self.exec.as_ref(), self.past_wait.as_deref_mut()) {

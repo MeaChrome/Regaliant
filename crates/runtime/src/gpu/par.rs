@@ -202,6 +202,8 @@ pub struct Run {
     pub held_keys: Arc<std::collections::HashMap<super::images::ImageKey, u8>>,
     /// A held run's chunks recorded (posted in any order: `collect_held`).
     recorded: Vec<AtomicBool>,
+    /// The forwarding check's view of the entries as the run was planned (`DS_FWD_CHECK=1`).
+    pub fwd_plan: Option<Arc<super::forward::PlanView>>,
 }
 
 /// Run ids (`Run::id`; 0: none).
@@ -239,6 +241,7 @@ impl Run {
             held_writes: Arc::new(super::ranges::Ranges::new()),
             held_keys: Arc::new(std::collections::HashMap::new()),
             recorded: (0..n).map(|_| AtomicBool::new(false)).collect(),
+            fwd_plan: None,
         }
     }
 
@@ -643,8 +646,10 @@ fn take_chunks(w: &Worker, run: &Run, name: &str, k: usize, census: bool) {
             cp.held_chunk_begin(run.held_writes.clone(), run.held_keys.clone());
         }
         cp.chunk_costs = run.timed.then(|| Vec::with_capacity(512));
+        super::forward::chunk_view(run.fwd_plan.clone());
         lap(1, &mut t);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cp.run_chunk(from, to)));
+        super::forward::chunk_view(None);
         let failed = r.is_err();
         let stopped = r.unwrap_or(Some(from));
         lap(2, &mut t);

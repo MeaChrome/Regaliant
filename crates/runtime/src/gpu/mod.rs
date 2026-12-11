@@ -3574,6 +3574,10 @@ pub fn profile_report() -> String {
     s.push_str(&exec::race_line());
     s.push_str(&exec::unordered_mirror_line());
     s.push_str(&forward::status_line());
+    if let Some(c) = forward::check_line() {
+        s.push_str("; ");
+        s.push_str(&c);
+    }
     s.push_str(&fe2::callers_line());
     s.push_str(&resident::backing_line());
     s.push_str(&fe2census::report());

@@ -290,7 +290,7 @@ pub fn active() -> bool {
     (COUNT.load(Ordering::Acquire) != 0 || HELD.with(|h| h.borrow().as_ref().is_some_and(|x| !x.entries.is_empty()))) && HERE.with(|h| h.get())
 }
 
-type LocalEntry = (u64, u64, Arc<[u32]>, Arc<[u32]>, Arc<[Arc<[u32]>]>);
+type LocalEntry = (u64, u64, Arc<[u32]>, Arc<[u32]>, Arc<[Arc<[u32]>]>, u64);
 
 /// Earlier copies' words an entry keeps (`Entry::earlier`).
 const EARLIER_MAX: usize = 8;
@@ -320,12 +320,12 @@ fn with_local_span<R>(f: impl FnOnce(&[LocalEntry], (u64, u64)) -> R) -> R {
         if l.0 != generation {
             let g = ENTRIES.read();
             l.1 = HELD.with(|h| match h.borrow().as_ref() {
-                None => g.iter().map(|e| (e.base, 4 * e.words.len() as u64, e.words.clone(), e.old.clone(), e.earlier.clone())).collect(),
+                None => g.iter().map(|e| (e.base, 4 * e.words.len() as u64, e.words.clone(), e.old.clone(), e.earlier.clone(), e.id)).collect(),
                 Some(x) => x
                     .entries
                     .iter()
                     .chain(g.iter().filter(|e| !x.hidden.contains(&e.id) && !x.entries.iter().any(|p| p.base < e.base + 4 * e.words.len() as u64 && e.base < p.base + 4 * p.words.len() as u64)))
-                    .map(|e| (e.base, 4 * e.words.len() as u64, e.words.clone(), e.old.clone(), e.earlier.clone()))
+                    .map(|e| (e.base, 4 * e.words.len() as u64, e.words.clone(), e.old.clone(), e.earlier.clone(), e.id))
                     .collect(),
             });
             l.2 = l.1.iter().fold((u64::MAX, 0), |(lo, hi), e| (lo.min(e.0), hi.max(e.0 + e.1)));
@@ -373,7 +373,11 @@ fn drop_stale(base: u64) {
 /// destination's old word (the copy has not run) or that word itself.
 #[inline]
 pub fn word_or(addr: u64, mem: u32) -> u32 {
+    let checking = chunk_checking();
     if !active() {
+        if checking {
+            check_word(addr, mem, None);
+        }
         return mem;
     }
     let hit = with_local_span(|v, (lo, hi)| {
@@ -382,37 +386,46 @@ pub fn word_or(addr: u64, mem: u32) -> u32 {
         }
         v.iter().find(|e| e.0 <= addr && addr < e.0 + e.1).map(|e| {
             let k = ((addr - e.0) / 4) as usize;
-            (e.0, e.2[k], before_copy(&e.3, &e.4, k, mem))
+            (e.0, e.2[k], before_copy(&e.3, &e.4, k, mem), e.5)
         })
     });
-    match hit {
-        Some((_, w, known)) if mem == w || known => {
+    let (got, id) = match hit {
+        Some((_, w, known, id)) if mem == w || known => {
             STATS[3].fetch_add(1, Ordering::Relaxed);
-            w
+            (w, Some(id))
         }
         Some((base, ..)) => {
             drop_stale(base);
-            mem
+            (mem, None)
         }
-        None => mem,
+        None => (mem, None),
+    };
+    if checking {
+        check_word(addr, got, id);
     }
+    got
 }
 
 /// Replaces the words of `out` (read at `addr` from guest memory) that
 /// entries cover, entry by entry: all of an entry's words in range, or none
 /// when one of them shows the title rewrote the destination (the entry ends).
 pub fn overlay(addr: u64, out: &mut [u32]) {
+    let checking = chunk_checking();
     if !active() {
+        if checking {
+            check_words(addr, out, &[]);
+        }
         return;
     }
     let end = addr + 4 * out.len() as u64;
     let mut stale = Vec::new();
+    let mut served: Vec<(u64, u64, u64)> = Vec::new();
     let n = with_local_span(|v, (lo, hi)| {
         if end <= lo || hi <= addr {
             return 0;
         }
         let mut n = 0u64;
-        for (base, bytes, words, old, earlier) in v {
+        for (base, bytes, words, old, earlier, id) in v {
             let (lo, hi) = (addr.max(*base), end.min(base + bytes));
             if lo >= hi {
                 continue;
@@ -429,6 +442,9 @@ pub fn overlay(addr: u64, out: &mut [u32]) {
                 out[((a - addr) / 4) as usize] = words[((a - base) / 4) as usize];
                 n += 1;
             }
+            if checking {
+                served.push((lo, hi, *id));
+            }
         }
         n
     });
@@ -438,6 +454,115 @@ pub fn overlay(addr: u64, out: &mut [u32]) {
     if n > 0 {
         STATS[3].fetch_add(n, Ordering::Relaxed);
     }
+    if checking {
+        check_words(addr, out, &served);
+    }
+}
+
+// ---- The forwarding check of parallel chunks (`DS_FWD_CHECK=1`, 2026-12-11) ----
+//
+// A parallel worker records its chunk while the graphics command processor and other workers
+// go on. Each read a chunk makes of a forwarded destination is compared with what the entries
+// were when its run was planned (`plan_view`, handed to the chunk by `chunk_view`):
+// - an entry made after the plan (id at or past the plan's fence) served it: a later copy, in
+//   program order after the chunk, was seen ("later copy");
+// - the plan had an entry there and the chunk took another word than its copy ("planned word
+//   differs": the entry ended or was retired meanwhile and guest memory held other words, or
+//   the title rewrote the block).
+// The one-frame flashes in 1-1 (missing shadows, black grass) go away with `forward_copies` 0.
+
+/// The entries as a parallel run was planned.
+pub struct PlanView {
+    fence: u64,
+    entries: Vec<(u64, u64, u64, Arc<[u32]>)>,
+}
+
+/// Whether the forwarding check runs (`DS_FWD_CHECK=1`).
+pub fn check_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("DS_FWD_CHECK").is_ok_and(|v| v == "1");
+        if on {
+            crate::info!("fwd check: on (parallel chunks' forwarded reads against their run's plan)");
+        }
+        on
+    })
+}
+
+/// The entries now, for a run being planned (None unless the check runs).
+pub fn plan_view() -> Option<Arc<PlanView>> {
+    if !check_on() {
+        return None;
+    }
+    let g = ENTRIES.read();
+    Some(Arc::new(PlanView { fence: NEXT_ID.load(Ordering::Acquire), entries: g.iter().map(|e| (e.id, e.base, 4 * e.words.len() as u64, e.words.clone())).collect() }))
+}
+
+thread_local! {
+    static CHUNK_PLAN: RefCell<Option<Arc<PlanView>>> = const { RefCell::new(None) };
+}
+
+/// A parallel worker's chunk begins (`Some`, its run's plan) or ends (`None`).
+pub fn chunk_view(v: Option<Arc<PlanView>>) {
+    CHUNK_PLAN.with(|c| *c.borrow_mut() = v);
+}
+
+#[inline]
+fn chunk_checking() -> bool {
+    CHUNK_PLAN.with(|c| c.borrow().is_some())
+}
+
+static CHECK_LATER: AtomicU64 = AtomicU64::new(0);
+static CHECK_DIFFERS: AtomicU64 = AtomicU64::new(0);
+static CHECK_WORDS: AtomicU64 = AtomicU64::new(0);
+
+fn check_report(what: &str, n: u64, detail: std::fmt::Arguments) {
+    if n <= 40 || n.is_power_of_two() {
+        let t = std::thread::current();
+        crate::info!("fwd check: {what} #{n} (flip {}, {}): {detail}", super::FRAMES.load(Ordering::Relaxed), t.name().unwrap_or("?"));
+    }
+}
+
+/// One word a chunk took at `addr`: `got`, served by entry `id` (None: guest memory's).
+fn check_word(addr: u64, got: u32, id: Option<u64>) {
+    CHUNK_PLAN.with(|c| {
+        let c = c.borrow();
+        let Some(p) = c.as_ref() else { return };
+        CHECK_WORDS.fetch_add(1, Ordering::Relaxed);
+        if let Some(id) = id.filter(|&id| id >= p.fence) {
+            let n = CHECK_LATER.fetch_add(1, Ordering::Relaxed) + 1;
+            check_report("later copy", n, format_args!("{addr:#x} served by entry {id}, made after the plan (fence {})", p.fence));
+            return;
+        }
+        if let Some((pid, base, _, words)) = p.entries.iter().find(|e| e.1 <= addr && addr < e.1 + e.2) {
+            let want = words[((addr - base) / 4) as usize];
+            if want != got {
+                let n = CHECK_DIFFERS.fetch_add(1, Ordering::Relaxed) + 1;
+                check_report("planned word differs", n, format_args!("{addr:#x}: took {got:#010x} ({}), the plan's entry {pid} at {base:#x} copies {want:#010x}", id.map_or("guest memory".to_string(), |i| format!("entry {i}"))));
+            }
+        }
+    });
+}
+
+/// `check_word` for the words of `out` read at `addr`; `served`: [lo, hi) ranges entries served.
+fn check_words(addr: u64, out: &[u32], served: &[(u64, u64, u64)]) {
+    let end = addr + 4 * out.len() as u64;
+    let hit = CHUNK_PLAN.with(|c| c.borrow().as_ref().is_some_and(|p| p.entries.iter().any(|e| e.1 < end && addr < e.1 + e.2)));
+    if !hit && served.is_empty() {
+        return;
+    }
+    for (i, &w) in out.iter().enumerate() {
+        let a = addr + 4 * i as u64;
+        let id = served.iter().find(|s| s.0 <= a && a < s.1).map(|s| s.2);
+        if id.is_some() || hit {
+            check_word(a, w, id);
+        }
+    }
+}
+
+/// The check's counts for the status line.
+pub fn check_line() -> Option<String> {
+    check_on().then(|| format!("fwd check: {} words checked, {} later copies seen, {} planned words differing", CHECK_WORDS.load(Ordering::Relaxed), CHECK_LATER.load(Ordering::Relaxed), CHECK_DIFFERS.load(Ordering::Relaxed)))
 }
 
 /// `reads` without the parts entries cover (the reader took the forwarded
