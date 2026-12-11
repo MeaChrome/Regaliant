@@ -2734,7 +2734,16 @@ impl Exec {
         }
         self.sync_readers = [vs.addr, ps.as_ref().map_or(0, |p| p.addr)];
         // Each stage's reads in place (no combined copy per draw).
+        // (`DS_IMG_WAIT=1`, diagnosis: a parallel worker's draw into the watched image takes none of
+        // its shader reads as forwarded: it waits for the GPU work writing them.)
+        let img_wait = self.par_worker && super::img_watch() != 0 && std::env::var_os("DS_IMG_WAIT").is_some() && depth_surface(cp).is_some_and(|s| s.base == super::img_watch());
+        if img_wait {
+            super::super::forward::no_cover(true);
+        }
         let waited = self.sync_for_stage(&vs.reads, SYNC_DRAW_READS) | ps.as_ref().is_some_and(|p| self.sync_for_stage(&p.reads, SYNC_DRAW_READS));
+        if img_wait {
+            super::super::forward::no_cover(false);
+        }
         if self.stopped {
             return Err(super::STOPPED.into());
         }
