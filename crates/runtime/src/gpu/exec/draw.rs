@@ -2734,6 +2734,21 @@ impl Exec {
         }
         self.sync_readers = [vs.addr, ps.as_ref().map_or(0, |p| p.addr)];
         // Each stage's reads in place (no combined copy per draw).
+        // A parallel worker's draw into a layered depth target (a shadow map's cascades) whose
+        // shader reads take forwarded words of a copy not completed on the GPU stops the chunk;
+        // the graphics command processor records it (`DS_SHADOW_STOP`, default on; 0 off).
+        // Recorded by the worker without waiting, such draws lost their shadows for a frame now
+        // and then: lit grass and leaves at 1-1's tunnel (2026-12-11: every flash frame had a
+        // worker's draws into the near cascade; waiting for the copy, or the command processor
+        // recording them, left none).
+        if self.par_worker && shadow_stop_on() && depth_surface(cp).is_some_and(|s| s.layers > 1) {
+            let incomplete = super::super::forward::covered_incomplete(&vs.reads) || ps.as_ref().is_some_and(|p| super::super::forward::covered_incomplete(&p.reads));
+            if incomplete {
+                SHADOW_STOPS.fetch_add(1, Ordering::Relaxed);
+                self.stop("a layered depth draw before its view's copy completed");
+                return Err(super::STOPPED.into());
+            }
+        }
         // (`DS_IMG_WAIT=1`, diagnosis: a parallel worker's draw into the watched image takes none of
         // its shader reads as forwarded: it waits for the GPU work writing them.)
         let img_wait = self.par_worker && super::img_watch() != 0 && std::env::var_os("DS_IMG_WAIT").is_some() && depth_surface(cp).is_some_and(|s| s.base == super::img_watch());
@@ -5142,3 +5157,11 @@ fn wait_diff(stage: u64, r0: &[(u64, u64)], w0: &[u32], r1: &[(u64, u64)], w1: &
         );
     }
 }
+
+fn shadow_stop_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_SHADOW_STOP").ok().as_deref() != Some("0"))
+}
+
+/// Workers' chunks stopped at a layered depth draw (`shadow_stop_on`).
+pub(super) static SHADOW_STOPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

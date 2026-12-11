@@ -485,6 +485,23 @@ fn submitted_only() -> bool {
 /// Workers' draw reads that found an entry of theirs not yet submitted (`DS_FWD_SUBMITTED`).
 static UNSUB_REFUSED: AtomicU64 = AtomicU64::new(0);
 
+/// Whether entries this thread reads (a worker's chunk: its run's plan) cover part of `reads`
+/// while their copy has not completed on the GPU (its entry still listed, its batch not done or
+/// not yet submitted).
+pub fn covered_incomplete(reads: &[(u64, u64)]) -> bool {
+    if !active() {
+        return false;
+    }
+    let ids: Vec<u64> = with_local_span(|v, (lo, hi)| {
+        v.iter().filter(|e| e.0 < hi && lo < e.0 + e.1 && reads.iter().any(|&(a, n)| e.0 < a + n && a < e.0 + e.1)).map(|e| e.5).collect()
+    });
+    if ids.is_empty() {
+        return false;
+    }
+    let done = super::exec::done_now();
+    ENTRIES.read().iter().any(|e| ids.contains(&e.id) && (e.seq == 0 || e.seq > done))
+}
+
 /// `DS_FWD_WPART` (diagnosis, 2026-12-11): parts of forwarding switched off inside parallel
 /// workers' chunks only. Bit 1: `uncovered` covers nothing there (a worker waits for the copy's
 /// GPU work or stops as without forwarding); bit 2: `word_or` and `overlay` serve no forwarded
