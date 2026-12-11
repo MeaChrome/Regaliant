@@ -248,6 +248,19 @@ pub static MASK_ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn mask_env() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
+        // `DS_DECALWAIT=off|on|sub` (boot): the `decalwait` control's setting from the start.
+        if let Ok(v) = std::env::var("DS_DECALWAIT") {
+            let m = match v.trim() {
+                "off" | "0" => Some(0),
+                "on" | "1" => Some(1),
+                "sub" | "2" => Some(2),
+                _ => None,
+            };
+            if let Some(m) = m {
+                DECAL_WAIT.store(m, Ordering::Relaxed);
+                crate::info!("cullread: decalwait {} (DS_DECALWAIT)", v.trim());
+            }
+        }
         let Ok(v) = std::env::var("DS_MASKWAIT") else { return };
         let v = v.trim().to_string();
         MASK_WAIT_ON.store(v != "off" && v != "0", Ordering::Relaxed);
@@ -365,6 +378,7 @@ pub static DECAL_WAIT: AtomicU64 = AtomicU64::new(1);
 pub extern "sysv64" fn decal_mask_wait(regs: *const u64, _arg: u32) {
     let r = |i: usize| unsafe { *regs.add(i) };
     let (set, ctx) = (r(7), r(6));
+    mask_env();
     DECAL_WAITS[0].fetch_add(1, Ordering::Relaxed);
     let mode = DECAL_WAIT.load(Ordering::Relaxed);
     let (Some(tab), Some(idx), Some(info)) = (rd64(ctx + 0x58), rd32(set + 0x198), rd64(set + 0x40)) else { return };
