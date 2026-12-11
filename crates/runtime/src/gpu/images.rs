@@ -6438,6 +6438,9 @@ impl Images {
             NOTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
             self.overwrite_clears += 1;
             ZERO_FILL_CLEARS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if super::exec::img_watch() == k.base {
+                crate::info!("image watch: {:#x} ZERO-FILLED by a fill {base:#x}+{len:#x} (f{}, {})", k.base, crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed) + 1, std::thread::current().name().unwrap_or("?"));
+            }
             if trace_clears() {
                 crate::info!("trace clears: {:#x} ({:?} {}x{}) zero-filled by a fill {base:#x}+{len:#x} (for flip {}, {})", k.base, k.format, k.width, k.height, crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed) + 1, std::thread::current().name().unwrap_or("?"));
             }
@@ -6660,6 +6663,9 @@ impl Images {
     /// guest contents (the writers have completed): all-zero bytes clear the
     /// image, other contents are uploaded with the layout of its T#.
     pub fn reload_overwritten(&mut self, keys: &[ImageKey]) {
+        for k in keys.iter().filter(|k| k.base == super::exec::img_watch() && self.map.get(k).is_some_and(|i| i.overwritten)) {
+            crate::info!("image watch: {:#x} RELOADED from guest memory (overwritten; f{}, {})", k.base, crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed) + 1, std::thread::current().name().unwrap_or("?"));
+        }
         if trace_clears() {
             for k in keys.iter().filter(|k| self.map.get(k).is_some_and(|i| i.overwritten)) {
                 crate::info!("trace clears: {:#x} ({:?} {}x{}) reloaded from guest memory (overwritten; for flip {}, {})", k.base, k.format, k.width, k.height, crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed) + 1, std::thread::current().name().unwrap_or("?"));

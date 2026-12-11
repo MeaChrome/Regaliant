@@ -17443,7 +17443,11 @@ impl Exec {
             };
             let k = c.key;
             if img_watch() != 0 && k.base == img_watch() {
-                self.img_tag(&format!("CLEAR meta {:#x}", c.meta));
+                let layers = match run {
+                    Some((f, n)) => format!("layers {f}+{n}"),
+                    None => "ALL layers".to_string(),
+                };
+                self.img_tag(&format!("CLEAR meta {:#x} {layers} = {v:#x}", c.meta));
             }
             if super::images::trace_clears() {
                 crate::info!("trace clears: {:#x} ({:?} {}x{}) applied, metadata {:#x} = {v:#x}{} (for flip {}, [{}] before programs {:#x}/{:#x}; held {}, via {})", k.base, k.format, k.width, k.height, c.meta, if c.known.is_some() { " (from the fill)" } else { " (read)" }, crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, self.sync_readers[0], self.sync_readers[1], self.held, CLEAR_VIA.with(|v| v.get()));
