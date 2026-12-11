@@ -287,7 +287,7 @@ pub fn enable_here() {
 /// Whether reads on this thread may take forwarded words now (cheap).
 #[inline]
 pub fn active() -> bool {
-    (COUNT.load(Ordering::Acquire) != 0 || HELD.with(|h| h.borrow().as_ref().is_some_and(|x| !x.entries.is_empty()))) && HERE.with(|h| h.get())
+    (COUNT.load(Ordering::Acquire) != 0 || HELD.with(|h| h.borrow().as_ref().is_some_and(|x| !x.entries.is_empty())) || CHUNK_PLAN.with(|c| c.borrow().as_ref().is_some_and(|p| !p.1.is_empty()))) && HERE.with(|h| h.get())
 }
 
 type LocalEntry = (u64, u64, Arc<[u32]>, Arc<[u32]>, Arc<[Arc<[u32]>]>, u64);
@@ -312,6 +312,12 @@ fn before_copy(old: &[u32], earlier: &[Arc<[u32]>], k: usize, mem: u32) -> bool 
 /// outside it overlaps none: the entries are destinations within the
 /// per-view block).
 fn with_local_span<R>(f: impl FnOnce(&[LocalEntry], (u64, u64)) -> R) -> R {
+    // A parallel worker's chunk reads the entries as its run was planned (`chunk_view`).
+    let mut f = Some(f);
+    if let Some(r) = CHUNK_PLAN.with(|c| c.borrow().as_ref().map(|p| (f.take().unwrap())(&p.1, p.2))) {
+        return r;
+    }
+    let f = f.unwrap();
     // A held view's own generation is mixed in (its entries and hidden ones).
     let held_gen = HELD.with(|h| h.borrow().as_ref().map_or(0, |x| x.version.wrapping_add(1) << 40));
     let generation = GEN.load(Ordering::Acquire) ^ held_gen;
@@ -338,6 +344,11 @@ fn with_local_span<R>(f: impl FnOnce(&[LocalEntry], (u64, u64)) -> R) -> R {
 /// The entry at `base` is stale: a reader found a destination word that is
 /// neither the old nor the copied one (the title's CPU rewrote it).
 fn drop_stale(base: u64) {
+    CHUNK_PLAN.with(|c| {
+        if let Some(p) = c.borrow_mut().as_mut() {
+            p.1.retain(|e| e.0 != base);
+        }
+    });
     let in_held = HELD.with(|h| {
         let mut h = h.borrow_mut();
         let Some(x) = h.as_mut() else { return false };
@@ -471,10 +482,15 @@ pub fn overlay(addr: u64, out: &mut [u32]) {
 //   the title rewrote the block).
 // The one-frame flashes in 1-1 (missing shadows, black grass) go away with `forward_copies` 0.
 
-/// The entries as a parallel run was planned.
+/// The entries as a parallel run was planned, as the planning command processor saw them
+/// (its held entries included): its chunks read these (`chunk_view`), not the global ones,
+/// which other threads change meanwhile. (2026-12-11, `DS_FWD_CHECK=1`: chunks took guest
+/// memory's words of the per-view block at 0x1008880010 where their run's plan had an entry,
+/// ~33,000 words in a few minutes of 1-1, at flips of one-frame flashes: missing shadows, black
+/// grass.)
 pub struct PlanView {
     fence: u64,
-    entries: Vec<(u64, u64, u64, Arc<[u32]>)>,
+    entries: Vec<LocalEntry>,
 }
 
 /// Whether the forwarding check runs (`DS_FWD_CHECK=1`).
@@ -491,25 +507,34 @@ pub fn check_on() -> bool {
 
 /// The entries now, for a run being planned (None unless the check runs).
 pub fn plan_view() -> Option<Arc<PlanView>> {
-    if !check_on() {
+    if !super::tune::forward_copies() || !HERE.with(|h| h.get()) {
         return None;
     }
-    let g = ENTRIES.read();
-    Some(Arc::new(PlanView { fence: NEXT_ID.load(Ordering::Acquire), entries: g.iter().map(|e| (e.id, e.base, 4 * e.words.len() as u64, e.words.clone())).collect() }))
+    let fence = NEXT_ID.load(Ordering::Acquire);
+    let entries = with_local_span(|v, _| v.to_vec());
+    Some(Arc::new(PlanView { fence, entries }))
 }
 
 thread_local! {
-    static CHUNK_PLAN: RefCell<Option<Arc<PlanView>>> = const { RefCell::new(None) };
+    /// A parallel worker's chunk: its run's plan, this thread's copy of its entries (less those
+    /// it found stale) and their span.
+    static CHUNK_PLAN: RefCell<Option<(Arc<PlanView>, Vec<LocalEntry>, (u64, u64))>> = const { RefCell::new(None) };
 }
 
 /// A parallel worker's chunk begins (`Some`, its run's plan) or ends (`None`).
 pub fn chunk_view(v: Option<Arc<PlanView>>) {
-    CHUNK_PLAN.with(|c| *c.borrow_mut() = v);
+    CHUNK_PLAN.with(|c| {
+        *c.borrow_mut() = v.map(|p| {
+            let e = p.entries.clone();
+            let span = e.iter().fold((u64::MAX, 0), |(lo, hi), e| (lo.min(e.0), hi.max(e.0 + e.1)));
+            (p, e, span)
+        })
+    });
 }
 
 #[inline]
 fn chunk_checking() -> bool {
-    CHUNK_PLAN.with(|c| c.borrow().is_some())
+    check_on() && CHUNK_PLAN.with(|c| c.borrow().is_some())
 }
 
 static CHECK_LATER: AtomicU64 = AtomicU64::new(0);
@@ -527,14 +552,14 @@ fn check_report(what: &str, n: u64, detail: std::fmt::Arguments) {
 fn check_word(addr: u64, got: u32, id: Option<u64>) {
     CHUNK_PLAN.with(|c| {
         let c = c.borrow();
-        let Some(p) = c.as_ref() else { return };
+        let Some((p, ..)) = c.as_ref() else { return };
         CHECK_WORDS.fetch_add(1, Ordering::Relaxed);
         if let Some(id) = id.filter(|&id| id >= p.fence) {
             let n = CHECK_LATER.fetch_add(1, Ordering::Relaxed) + 1;
             check_report("later copy", n, format_args!("{addr:#x} served by entry {id}, made after the plan (fence {})", p.fence));
             return;
         }
-        if let Some((pid, base, _, words)) = p.entries.iter().find(|e| e.1 <= addr && addr < e.1 + e.2) {
+        if let Some((base, _, words, .., pid)) = p.entries.iter().find(|e| e.0 <= addr && addr < e.0 + e.1) {
             let want = words[((addr - base) / 4) as usize];
             if want != got {
                 let n = CHECK_DIFFERS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -547,7 +572,7 @@ fn check_word(addr: u64, got: u32, id: Option<u64>) {
 /// `check_word` for the words of `out` read at `addr`; `served`: [lo, hi) ranges entries served.
 fn check_words(addr: u64, out: &[u32], served: &[(u64, u64, u64)]) {
     let end = addr + 4 * out.len() as u64;
-    let hit = CHUNK_PLAN.with(|c| c.borrow().as_ref().is_some_and(|p| p.entries.iter().any(|e| e.1 < end && addr < e.1 + e.2)));
+    let hit = CHUNK_PLAN.with(|c| c.borrow().as_ref().is_some_and(|p| p.0.entries.iter().any(|e| e.0 < end && addr < e.0 + e.1)));
     if !hit && served.is_empty() {
         return;
     }
