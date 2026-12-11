@@ -3777,6 +3777,9 @@ impl Images {
                 .initial_layout(vk::ImageLayout::UNDEFINED);
             let ci = if c.compute.is_some() { ci.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(&fams) } else { ci };
             let image = c.device.create_image(&ci, None).map_err(|e| format!("vkCreateImage (sparse) {key:?}: {e}"))?;
+            if c.names.is_some() {
+                super::vk::name_object(image, &format!("guest image {:#x} {:?} {}x{}", key.base, key.format, key.width, key.height));
+            }
             let req = c.device.get_image_memory_requirements(image);
             let sreq = c.device.get_image_sparse_memory_requirements(image);
             let Some(r) = sreq.iter().find(|r| r.format_properties.aspect_mask.contains(vk::ImageAspectFlags::COLOR)) else {
@@ -3957,6 +3960,9 @@ impl Images {
         unsafe {
             let t0 = std::time::Instant::now();
             let image = c.device.create_image(&ci, None).map_err(|e| format!("vkCreateImage {key:?}: {e}"))?;
+            if c.names.is_some() {
+                super::vk::name_object(image, &format!("guest image {:#x} {:?} {}x{}", key.base, key.format, key.width, key.height));
+            }
             // (Whether the driver requires or prefers the image in an allocation of its own.)
             let mut ded = vk::MemoryDedicatedRequirements::default();
             let mut req2 = vk::MemoryRequirements2::default().push_next(&mut ded);

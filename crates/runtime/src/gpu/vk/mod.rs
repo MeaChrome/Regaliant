@@ -316,6 +316,30 @@ unsafe extern "system" fn debug_cb(
     _user: *mut std::ffi::c_void,
 ) -> vk::Bool32 {
     let msg = unsafe { CStr::from_ptr((*data).p_message) }.to_string_lossy();
+    // (`DS_VK_SYNC_ONLY=1`, diagnosis: only the synchronization validation's hazards, at most
+    // 400 a kind of hazard and image, and a count of all.)
+    if std::env::var_os("DS_VK_SYNC_ONLY").is_some() {
+        static SEEN: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
+        let id = unsafe { (*data).p_message_id_name.as_ref().map(|_| CStr::from_ptr((*data).p_message_id_name).to_string_lossy().into_owned()) }.unwrap_or_default();
+        if !id.starts_with("SYNC-") {
+            return vk::FALSE;
+        }
+        let obj = msg.find("guest image").map(|i| msg[i..].chars().take(40).collect::<String>()).unwrap_or_default();
+        let key = format!("{id} {obj}");
+        let n = {
+            let mut g = SEEN.lock().unwrap();
+            let m = g.get_or_insert_with(Default::default);
+            let e = m.entry(key).or_insert(0);
+            *e += 1;
+            *e
+        };
+        if n <= 400 || n.is_power_of_two() {
+            let flip = crate::gpu::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
+            let t = std::thread::current();
+            crate::warn!("vulkan sync #{n} (flip {flip}, {}): {msg}", t.name().unwrap_or("?"));
+        }
+        return vk::FALSE;
+    }
     // (The layer reports a module's SPIR-V while creating it, on the
     // creating thread: what that thread is creating, `creating`.)
     let what = CREATING.with(|c| c.borrow().clone());
