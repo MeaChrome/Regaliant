@@ -155,10 +155,6 @@ static COPY_HASH: AtomicU64 = AtomicU64::new(0);
 /// did not land): (queue, destination, bytes, flip), the newest last.
 static RECENT_COPIES: Mutex<std::collections::VecDeque<(Arc<str>, u64, u64, u64)>> = Mutex::new(std::collections::VecDeque::new());
 
-/// A dispatch of `p` on queue `queue` (`exec`, every queue): a copy
-/// kernel's goes into `RECENT_COPIES` with its destination.
-/// Whether `code_hash` is the copy kernel's (once a dispatch of it was recognized).
-#[inline]
 /// The program addresses the per-view copy kernel was seen at (`note_copy_addr`): the graphics
 /// queue's parallel runs end before its dispatches (`Cp::plan_scan`), so the command processor
 /// records the copy itself, forwards it, and the run after it is planned with its entry. A copy
@@ -182,10 +178,14 @@ pub fn is_copy_addr(addr: u64) -> bool {
     addr != 0 && COPY_ADDRS.read().contains(&addr)
 }
 
+/// Whether `code_hash` is the copy kernel's (once a dispatch of it was recognized).
+#[inline]
 pub fn is_copy_hash(code_hash: u64) -> bool {
     code_hash != 0 && COPY_HASH.load(Ordering::Relaxed) == code_hash
 }
 
+/// A dispatch of `p` on queue `queue` (`exec`, every queue): a copy
+/// kernel's goes into `RECENT_COPIES` with its destination.
 pub fn note_dispatch(p: &Prepared, groups: [u32; 3], queue: &str) -> Option<(u64, u64)> {
     let h = COPY_HASH.load(Ordering::Acquire);
     if h == 0 || p.code_hash != h {
