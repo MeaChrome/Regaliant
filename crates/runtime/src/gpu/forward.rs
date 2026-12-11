@@ -410,6 +410,8 @@ thread_local! {
 
 /// Reads of each kind (`exec::SYNC_*`, 6 snapshots) a worker's chunk found covered.
 static WHY_COVERED: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+/// Reads of each kind a worker's chunk found partly covered (some of the read left to wait for).
+static WHY_PARTIAL: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// The kind of the reads synced next on this thread.
 #[inline]
@@ -724,6 +726,12 @@ pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
             }
             if out.len() == before {
                 covered += 1;
+            } else if let Some(w) = chunk_why {
+                let n_part = WHY_PARTIAL[w].fetch_add(1, Ordering::Relaxed) + 1;
+                if n_part <= 12 || n_part.is_power_of_two() {
+                    let left: u64 = out[before..].iter().map(|r| r.1).sum();
+                    crate::info!("forward: a worker's read of kind {w} partly covered (#{n_part}): {a:#x}+{n:#x}, {left:#x} bytes left uncovered, entries over it {:x?}", over);
+                }
             }
         }
         STATS[4].fetch_add(covered, Ordering::Relaxed);
@@ -1474,12 +1482,14 @@ pub fn status_line() -> String {
     if s[0] == 0 && s[7] == 0 {
         return String::new();
     }
+    let kinds: Vec<String> = (0..7).map(|i| format!("{}/{}", WHY_COVERED[i].load(Ordering::Relaxed), WHY_PARTIAL[i].load(Ordering::Relaxed))).collect();
+    let kinds = format!("    workers' reads covered whole/partly by kind (cp, cs reads, cs textures, draw reads, draw textures, indices, snapshots): {}\n", kinds.join(", "));
     let names: std::collections::HashMap<u8, String> = crate::engine::allocators().into_iter().map(|a| (a.id, a.name)).collect();
     let mut owners: Vec<(u8, u64, u64)> = (0..256usize).map(|i| (i as u8, BY_OWNER[i][0].load(Ordering::Relaxed), BY_OWNER[i][1].load(Ordering::Relaxed))).filter(|x| x.1 > 0).collect();
     owners.sort_by(|a, b| b.1.cmp(&a.1));
     let owners: Vec<String> = owners.iter().take(6).map(|&(i, n, w)| format!("{} {n} ({w} words)", names.get(&i).cloned().unwrap_or_else(|| format!("owner {i}")))).collect();
     let k: Vec<u64> = CHECK_STATS.iter().map(|c| c.load(Ordering::Relaxed)).collect();
-    format!(
+    kinds + &format!(
         "    forwarded copies: {} made ({} not: inputs still written or odd shapes), {} ended by later writes, {} by the title's rewrites, {} retired after their batch ({} into a video-memory home, not compared); {} words served, {} stage reads with no wait for the copy; after the copies ran {} words equal, {} as before the copy (it did not land; {} copies of a few such words or unchanged inputs kept forwarded, {} words), {} rewritten since; checked after their batches {} ({} words; {} words equal, {} as before, {} rewritten; {} checks ended by later writes); past parallel runs {} (published {}, dropped {}); destinations by engine allocator: {}\n",
         s[0], s[7], s[1], s[8], s[2], s[10], s[3], s[4], s[5], s[6],
         TOLERATED[0].load(Ordering::Relaxed),
