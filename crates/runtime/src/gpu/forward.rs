@@ -402,6 +402,34 @@ fn drop_stale(base: u64) {
     }
 }
 
+thread_local! {
+    /// The kind of read being synced on this thread (`exec::SYNC_*`, 6: a worker's forwarded
+    /// snapshot), for `DS_FWD_WHY` and the counts by kind.
+    static WHY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads of each kind (`exec::SYNC_*`, 6 snapshots) a worker's chunk found covered.
+static WHY_COVERED: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+
+/// The kind of the reads synced next on this thread.
+#[inline]
+pub fn set_why(w: usize) {
+    WHY.with(|c| c.set(w.min(6)));
+}
+
+/// `DS_FWD_WHY` (diagnosis, 2026-12-11): a mask of the read kinds a worker's chunk may take as
+/// covered (bit `1 << exec::SYNC_*`, 64 its forwarded snapshots); default all.
+fn why_mask() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let v = std::env::var("DS_FWD_WHY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0x7f);
+        if v != 0x7f {
+            crate::info!("forward: DS_FWD_WHY={v}: workers' chunks take only these read kinds as covered");
+        }
+        v
+    })
+}
+
 /// `DS_FWD_WPART` (diagnosis, 2026-12-11): parts of forwarding switched off inside parallel
 /// workers' chunks only. Bit 1: `uncovered` covers nothing there (a worker waits for the copy's
 /// GPU work or stops as without forwarding); bit 2: `word_or` and `overlay` serve no forwarded
@@ -641,7 +669,8 @@ fn check_words(addr: u64, out: &[u32], served: &[(u64, u64, u64)]) {
 
 /// The check's counts for the status line.
 pub fn check_line() -> Option<String> {
-    Some(format!("workers' forwarded snapshots {}; fwd check: {} words checked, {} later copies seen, {} planned words differing", super::exec::FWD_SNAPS.load(Ordering::Relaxed), CHECK_WORDS.load(Ordering::Relaxed), CHECK_LATER.load(Ordering::Relaxed), CHECK_DIFFERS.load(Ordering::Relaxed)))
+    let w: Vec<String> = WHY_COVERED.iter().map(|c| c.load(Ordering::Relaxed).to_string()).collect();
+    Some(format!("workers' covered reads by kind (cp, cs reads, cs textures, draw reads, draw textures, indices, snapshots) {}; workers' forwarded snapshots {}; fwd check: {} words checked, {} later copies seen, {} planned words differing", w.join(" / "), super::exec::FWD_SNAPS.load(Ordering::Relaxed), CHECK_WORDS.load(Ordering::Relaxed), CHECK_LATER.load(Ordering::Relaxed), CHECK_DIFFERS.load(Ordering::Relaxed)))
 }
 
 /// `reads` without the parts entries cover (the reader took the forwarded
@@ -649,6 +678,10 @@ pub fn check_line() -> Option<String> {
 /// nothing covered (use `reads` as they are).
 pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
     if !active() || wpart_off(1) {
+        return None;
+    }
+    let chunk_why = in_chunk().then(|| WHY.with(|c| c.get()));
+    if chunk_why.is_some_and(|w| why_mask() & (1 << w) == 0) {
         return None;
     }
     // Reads outside every entry need not make this thread's copy. (A span
@@ -694,6 +727,9 @@ pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
             }
         }
         STATS[4].fetch_add(covered, Ordering::Relaxed);
+        if let Some(w) = chunk_why.filter(|_| covered > 0) {
+            WHY_COVERED[w].fetch_add(covered, Ordering::Relaxed);
+        }
         Some(out)
     })
 }

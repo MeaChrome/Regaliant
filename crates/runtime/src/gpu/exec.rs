@@ -18081,6 +18081,7 @@ impl Exec {
     }
 
     fn sync_for_full(&mut self, reads: &[(u64, u64)], why: usize) -> bool {
+        super::forward::set_why(why);
         let mut tp = if laps() { unsafe { core::arch::x86_64::_rdtsc() } } else { 0 };
         self.sync_t = tp;
         // (Front end 4's held pages read on the CPU: released first.)
@@ -19054,6 +19055,7 @@ impl Exec {
         if !self.par_worker || self.held || size == 0 || size > 65536 || !super::forward::active() {
             return None;
         }
+        super::forward::set_why(6);
         if !super::forward::uncovered(&[(base, size)]).is_some_and(|v| v.is_empty()) {
             return None;
         }
