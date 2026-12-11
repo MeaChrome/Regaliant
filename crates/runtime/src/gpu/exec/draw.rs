@@ -2748,6 +2748,8 @@ impl Exec {
             }
             let same = shaders::words_unchanged(&vs) && ps.as_ref().is_none_or(shaders::words_unchanged);
             super::READ_WAIT_WORDS[if same { 0 } else { 1 }].fetch_add(1, Ordering::Relaxed);
+            // (`DS_WAIT_DIFF=1`, diagnosis: a worker's words before and after its wait compared.)
+            let before: Option<Vec<(u64, Vec<(u64, u64)>, Vec<u32>)>> = (self.par_worker && wait_diff_on()).then(|| std::iter::once(&vs).chain(ps.as_ref()).map(|p| (p.addr, p.reads.clone(), p.words.clone())).collect());
             vs = prep_vs(cp)?;
             ps = match ps_addr {
                 0 => None,
@@ -2758,6 +2760,12 @@ impl Exec {
                 match lod_measure {
                     true => super::super::lodstats::bound(&p.resources),
                     false => super::super::lodstats::carry(&p.resources),
+                }
+            }
+            if let Some(before) = before {
+                let after: Vec<&shaders::Prepared> = std::iter::once(&vs).chain(ps.as_ref()).collect();
+                for ((addr, reads, words), p) in before.iter().zip(after) {
+                    wait_diff(*addr, reads, words, &p.reads, &p.words);
                 }
             }
         }
@@ -5063,4 +5071,51 @@ pub(super) fn draw_diff_line() -> String {
         "    draws after a draw of the same programs (same executor): nothing different {}, the user data only {}, buffer resources (same images) {}, image resources {}; after other programs {}; right after it with the same context state (nothing recorded between): nothing different {}, the user data only {}, buffer resources {}, image resources {}; of the last, arguments by the CPU or none {}, GPU-read arguments next to the last's {}, at the same address {}, elsewhere {}; index base the same {}, within 64 MiB {}, farther {}, not indexed {}\n",
         v[0], v[1], v[2], v[3], v[4], c[0], c[1], c[2], c[3], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]
     )
+}
+
+
+fn wait_diff_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_WAIT_DIFF").ok().as_deref() == Some("1"))
+}
+
+/// [waits compared, waits whose words changed, words changed, words changed in the forwarded span].
+static WAIT_DIFF: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// A worker's stage words before and after its wait (`DS_WAIT_DIFF=1`): the changed ones logged.
+fn wait_diff(stage: u64, r0: &[(u64, u64)], w0: &[u32], r1: &[(u64, u64)], w1: &[u32]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = WAIT_DIFF[0].fetch_add(1, Relaxed) + 1;
+    let addrs = |r: &[(u64, u64)]| -> Vec<u64> { r.iter().flat_map(|&(a, n)| (0..n / 4).map(move |k| a + 4 * k)).collect() };
+    let (a0, a1) = (addrs(r0), addrs(r1));
+    let mut changed: Vec<(u64, Option<u32>, Option<u32>)> = Vec::new();
+    for (i, &a) in a0.iter().enumerate() {
+        let new = a1.iter().position(|&b| b == a).and_then(|j| w1.get(j).copied());
+        let old = w0.get(i).copied();
+        if new != old {
+            changed.push((a, old, new));
+        }
+    }
+    for (j, &a) in a1.iter().enumerate() {
+        if !a0.contains(&a) {
+            changed.push((a, None, w1.get(j).copied()));
+        }
+    }
+    if changed.is_empty() {
+        return;
+    }
+    let k = WAIT_DIFF[1].fetch_add(1, Relaxed) + 1;
+    WAIT_DIFF[2].fetch_add(changed.len() as u64, Relaxed);
+    let in_fwd = changed.iter().filter(|c| (0x1008880000..0x1008890000).contains(&c.0)).count() as u64;
+    WAIT_DIFF[3].fetch_add(in_fwd, Relaxed);
+    if k <= 40 || k.is_power_of_two() {
+        let show: Vec<String> = changed.iter().take(8).map(|&(a, o, w)| format!("{a:#x}: {} -> {}", o.map_or("-".into(), |v| format!("{v:#010x}")), w.map_or("-".into(), |v| format!("{v:#010x}")))).collect();
+        crate::info!(
+            "wait diff #{k} (of {n} waits; words changed {}, in 0x1008880000..+0x10000 {}): stage {stage:#x}, {} words changed: {}",
+            WAIT_DIFF[2].load(Relaxed),
+            WAIT_DIFF[3].load(Relaxed),
+            changed.len(),
+            show.join(", ")
+        );
+    }
 }
