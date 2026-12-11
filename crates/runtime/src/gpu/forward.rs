@@ -402,13 +402,33 @@ fn drop_stale(base: u64) {
     }
 }
 
+/// `DS_FWD_WPART` (diagnosis, 2026-12-11): parts of forwarding switched off inside parallel
+/// workers' chunks only. Bit 1: `uncovered` covers nothing there (a worker waits for the copy's
+/// GPU work or stops as without forwarding); bit 2: `word_or` and `overlay` serve no forwarded
+/// words there (guest memory as it is).
+fn wpart() -> u32 {
+    static V: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let v = std::env::var("DS_FWD_WPART").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        if v != 0 {
+            crate::info!("forward: DS_FWD_WPART={v}: in workers' chunks{}{}", if v & 1 != 0 { ", no reads covered" } else { "" }, if v & 2 != 0 { ", no forwarded words served" } else { "" });
+        }
+        v
+    })
+}
+
+#[inline]
+fn wpart_off(bit: u32) -> bool {
+    wpart() & bit != 0 && in_chunk()
+}
+
 /// The word a reader takes at `addr` (4-byte aligned) given `mem`, what
 /// guest memory holds there: the copied word while memory still holds the
 /// destination's old word (the copy has not run) or that word itself.
 #[inline]
 pub fn word_or(addr: u64, mem: u32) -> u32 {
     let checking = chunk_checking();
-    if !active() {
+    if !active() || wpart_off(2) {
         if checking {
             check_word(addr, mem, None);
         }
@@ -445,7 +465,7 @@ pub fn word_or(addr: u64, mem: u32) -> u32 {
 /// when one of them shows the title rewrote the destination (the entry ends).
 pub fn overlay(addr: u64, out: &mut [u32]) {
     let checking = chunk_checking();
-    if !active() {
+    if !active() || wpart_off(2) {
         if checking {
             check_words(addr, out, &[]);
         }
@@ -628,7 +648,7 @@ pub fn check_line() -> Option<String> {
 /// words there, so GPU work writing them need not complete first). None:
 /// nothing covered (use `reads` as they are).
 pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
-    if !active() {
+    if !active() || wpart_off(1) {
         return None;
     }
     // Reads outside every entry need not make this thread's copy. (A span
