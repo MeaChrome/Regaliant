@@ -5165,6 +5165,11 @@ pub(super) fn img_watch() -> u64 {
     })
 }
 
+thread_local! {
+    /// A worker's draw into the watched image syncs its reads (`DS_IMG_WAIT`): its waits traced.
+    pub(super) static IMG_WAIT_TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// [graphics batches submitted out of order, the last submitted].
 static SUBMIT_ORDER: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
@@ -18199,7 +18204,9 @@ impl Exec {
         // `tune trace_sync <n>`: the next n waits (one is taken only when
         // the read waited: forwarded copies spare many that would).
         let live = super::tune::get_trace_sync() && self.would_wait(reads);
-        let trace = (traced_here && TRACED.load(Ordering::Relaxed) < 400) || live;
+        static FORCED: AtomicU64 = AtomicU64::new(0);
+        let forced = IMG_WAIT_TRACE.with(|c| c.get()) && FORCED.fetch_add(1, Ordering::Relaxed) < 3000;
+        let trace = (traced_here && TRACED.load(Ordering::Relaxed) < 400) || live || forced;
         sync_part(1, &mut tp);
         self.sync_t = tp;
         let culprit = if trace {
@@ -18248,7 +18255,7 @@ impl Exec {
             }
             note_queue_wait(&self.name, 0, t0.elapsed());
             SYNC_WHY[why.min(SYNC_WHY.len() - 1)].fetch_add(1, Ordering::Relaxed);
-            if let Some(((a, n), src)) = culprit.filter(|_| !live || super::tune::take_trace_sync()) {
+            if let Some(((a, n), src)) = culprit.filter(|_| !live || forced || super::tune::take_trace_sync()) {
                 self.sync_culprit = Some((a, n));
                 {
                     TRACED.fetch_add(1, Ordering::Relaxed);
