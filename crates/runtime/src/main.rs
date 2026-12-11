@@ -51,6 +51,7 @@ mod vrr;
 mod tls;
 mod prepplay;
 mod quit;
+mod renderdoc;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1097,6 +1098,12 @@ fn poll_control(path: &Path, offset: &mut u64) {
                 info!("control: ptaudit at flip {flip}: {}", gpu::exec::pt_audit());
                 Ok(())
             }
+            "rdcap" => {
+                // `rdcap [<frames>]` (diagnosis, `renderdoc`): RenderDoc captures that many frames.
+                let n = parts.next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
+                renderdoc::capture(n)
+            }
+            "rdlist" => renderdoc::list(),
             "decalwait" => {
                 // `decalwait off|on|sub` (A/B, `cullread::DECAL_WAIT`): the title's walks of the
                 // static sections' decal masks wait for the GPU's writes (`sub`: first for the
@@ -2412,6 +2419,15 @@ This happens when other software takes that range. Restart the PC and try again.
         }
     };
     let mut cfg = parse_args();
+    // (Diagnosis: RenderDoc before Vulkan, `DS_RENDERDOC=1`.)
+    renderdoc::init();
+    // (Diagnosis: `DS_CONTROL=<file>`, the control file without `--control`: the launcher passes
+    // no arguments of its own.)
+    if cfg.control.is_none() {
+        if let Some(p) = std::env::var_os("DS_CONTROL").filter(|v| !v.is_empty()) {
+            cfg.control = Some(PathBuf::from(p));
+        }
+    }
     // A folder for prepared shaders and logs that the player chose (the launcher's Move) and that
     // is not there now: said, rather than the default folder taking its place in silence, where
     // the shaders would be compiled again (issue #41). The launcher asks about it itself.
@@ -2435,6 +2451,12 @@ This happens when other software takes that range. Restart the PC and try again.
     }
     RUN_DIR.set(cfg.run_dir.clone()).ok();
     log::set_thread_name("host");
+    if renderdoc::loaded() {
+        renderdoc::set_dir(&cfg.run_dir);
+    }
+    if let Some(c) = cfg.control.as_ref() {
+        crate::info!("control file: {}", c.display());
+    }
     if !diagnostics.is_empty() {
         crate::warn!("diagnostics.txt in the settings folder: {}", diagnostics.join(", "));
     }
