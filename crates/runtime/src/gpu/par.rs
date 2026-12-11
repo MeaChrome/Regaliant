@@ -532,7 +532,10 @@ impl Pool {
                     // (The compute queues' workers sample as their own kind; their
                     // CPU counts as "par" in `threadcpu`.)
                     super::profile_this_thread(if compute { "cpar" } else { "par" });
-                    if !compute {
+                    // (`DS_FWD_WORKERS=0`: the workers take no forwarded words; their reads of a
+                    // destination wait for the GPU, so they stop there and the command processor
+                    // records on: an A/B of the one-frame flashes in 1-1, 2026-12-11.)
+                    if !compute && std::env::var("DS_FWD_WORKERS").map_or(true, |v| v != "0") {
                         super::forward::enable_here();
                     } else if let Some(id) = qname.strip_prefix("gpu-acb").and_then(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()) {
                         super::prio::set_compute_worker(id);
