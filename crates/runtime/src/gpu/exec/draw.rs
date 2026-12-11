@@ -3054,6 +3054,12 @@ impl Exec {
                     }
                 }
                 let depth = if z_test || s_test || clear_z || clear_s { Some(images::target(dsurf.as_ref().unwrap())?) } else { None };
+                if super::img_watch() != 0 && depth.is_some() {
+                    if let Some(s) = dsurf.as_ref().filter(|s| s.base == super::img_watch()) {
+                        let tag = format!("DRAW slice {}{}", s.slice, if z_write { " zw" } else { "" });
+                        self.img_tag(&tag);
+                    }
+                }
                 if draw_traces() {
                     trace_depth_attachment(vs.addr, ps.as_ref().map_or(0, |p| p.addr), &depth, z_write);
                 }

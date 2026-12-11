@@ -5151,6 +5151,23 @@ fn note_copy_waits(own: bool, wait: u64) {
 /// there after all the main queue's work so far. Called in sequence order
 /// (`push_batch`): the timelines' signals increase.
 #[allow(clippy::too_many_arguments)]
+/// `DS_IMG_WATCH=<guest address>` (diagnosis, 2026-12-11): one image's clears applied, draws into
+/// it and samplings of it, tagged on the batches that record them (`watch batch` lines, with the
+/// batch's number, its executor and whether a parallel worker or a held stretch recorded it).
+pub(super) fn img_watch() -> u64 {
+    static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let v = std::env::var("DS_IMG_WATCH").ok().and_then(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+        if v != 0 {
+            crate::info!("image watch: {v:#x} (clears, draws into it, samplings; `watch batch` lines)");
+        }
+        v
+    })
+}
+
+/// [graphics batches submitted out of order, the last submitted].
+static SUBMIT_ORDER: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 fn submit_batch(seq: u64, xpre: Option<vk::CommandBuffer>, pre: Option<vk::CommandBuffer>, cmd: vk::CommandBuffer, wait: u64, on_c: bool, pre_on_c: bool, xwait: u64, cpu_wait: u64) -> Result<(), String> {
     let c = ctx();
     // Guest page table updates queued before this batch, ahead of it (after
@@ -5159,6 +5176,15 @@ fn submit_batch(seq: u64, xpre: Option<vk::CommandBuffer>, pre: Option<vk::Comma
     super::pagetable::submit_pending(c, XQ_SUBMITTED.load(Ordering::Acquire))?;
     super::images::flush_uploads();
     SUBMIT_KIND.with(|k| k.set(if xpre.is_some() { 1 } else if wait > 0 { 2 } else { 0 }));
+    if img_watch() != 0 && !on_c {
+        let last = SUBMIT_ORDER[1].swap(seq, Ordering::AcqRel);
+        if seq < last {
+            let n = SUBMIT_ORDER[0].fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 200 {
+                crate::warn!("image watch: graphics batch #{seq} submitted after #{last} (out of order #{n}, flip {})", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1);
+            }
+        }
+    }
     let mut wait = wait;
     if let Some(x) = xpre {
         let q = c.copy.as_ref().ok_or("no copy queue")?;
@@ -14593,6 +14619,23 @@ impl Exec {
     /// Submits the recorded batch without waiting for it (its actions run
     /// when it completes).
     /// Submits the recorded batch; `why` (profiling): what ended it.
+    /// A tag on the batch being recorded (`img_watch`): the same tag again counts up.
+    pub(super) fn img_tag(&mut self, what: &str) {
+        let flip = crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1;
+        let t = format!("{what} f{flip}{}{}", if self.par_worker { " W" } else { "" }, if self.held { " H" } else { "" });
+        if let Some(last) = self.watch_tags.last_mut() {
+            let (base, n) = match last.rsplit_once(" x") {
+                Some((b, n)) if n.parse::<u64>().is_ok() => (b.to_string(), n.parse::<u64>().unwrap()),
+                _ => (last.clone(), 1),
+            };
+            if base == t {
+                *last = format!("{t} x{}", n + 1);
+                return;
+            }
+        }
+        self.watch_tags.push(t);
+    }
+
     pub fn submit_for(&mut self, why: &'static str) {
         self.label_close();
         if !self.recording {
@@ -17399,6 +17442,9 @@ impl Exec {
                 }
             };
             let k = c.key;
+            if img_watch() != 0 && k.base == img_watch() {
+                self.img_tag(&format!("CLEAR meta {:#x}", c.meta));
+            }
             if super::images::trace_clears() {
                 crate::info!("trace clears: {:#x} ({:?} {}x{}) applied, metadata {:#x} = {v:#x}{} (for flip {}, [{}] before programs {:#x}/{:#x}; held {}, via {})", k.base, k.format, k.width, k.height, c.meta, if c.known.is_some() { " (from the fill)" } else { " (read)" }, crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, self.sync_readers[0], self.sync_readers[1], self.held, CLEAR_VIA.with(|v| v.get()));
             }
@@ -17938,6 +17984,9 @@ impl Exec {
     /// work was writing, e.g. the ranges of unbounded global-pointer
     /// bindings: ~2 needless waits of 5-7 ms per frame in the courtyard).
     pub fn sync_textures(&mut self, textures: &[((u64, u64), super::desc::Tsharp)], why: usize) -> bool {
+        if img_watch() != 0 && textures.iter().any(|t| t.1.base == img_watch()) {
+            self.img_tag(if why == SYNC_CS_TEXTURES { "SAMPLED cs" } else { "SAMPLED draw" });
+        }
         if self.held {
             // Textures are taken from guest memory as it is now.
             self.held_reads.extend(textures.iter().map(|x| x.0));
