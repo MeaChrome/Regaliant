@@ -906,6 +906,27 @@ pub fn elem_log2(fmt: u16) -> Option<u32> {
     Some(f.bytes().trailing_zeros())
 }
 
+/// Whether `k` can be a block view (`Images::block_copies`): 8- or 16-byte texels, one per
+/// block of a block-compressed texture.
+fn block_shaped(k: &ImageKey) -> bool {
+    !is_compressed(k.format) && !k.ty3d && matches!(texel_bytes(k.format), 8 | 16)
+}
+
+/// The hash of guest [base, base+n) (None: not readable now). Past 256 KiB, of 1,024 64-byte
+/// samples spread over it: memory given to another texture is rewritten throughout, and block
+/// views are hashed at each storage binding.
+/// (Taken from Monumental, github.com/v-maxson/Monumental commit cbcbc1a, GPL-3.0.)
+fn guest_hash_of(base: u64, n: u64) -> Option<u64> {
+    if !super::cp::guest_readable(base, n) {
+        return None;
+    }
+    if n <= 256 << 10 {
+        return Some(hash_bytes(base, n as usize));
+    }
+    let step = (n / 1024) & !63;
+    Some((0..1024).fold(n, |h, i| (h ^ hash_bytes(base + i * step, 64)).wrapping_mul(0x0000_0100_0000_01B3).rotate_left(29)))
+}
+
 fn is_block(fmt: u16) -> bool {
     (169..=182).contains(&fmt)
 }
@@ -1250,6 +1271,10 @@ pub struct Image {
     /// re-upload leaves such a part as it is while its guest bytes stay
     /// the same (`choose_2d`).
     gpu_parts: Vec<(u32, u32, u64)>,
+    /// Block-shaped images (`block_shaped`): the bytes and hash of their guest memory when GPU
+    /// work last bound them for writing. GPU writes never reach guest memory, so a change
+    /// means the memory was reused and the blocks are not the texture's there now.
+    guest_hash: Option<(u64, u64)>,
     /// GPU-written images: the write generation of each mip level a
     /// storage view last had as its base (a storage view writes its base
     /// level only), 0 for levels never bound so (`block_copies`).
@@ -2472,12 +2497,6 @@ pub struct Images {
     pub upload_ns: u64,
     /// Counts storage-image bindings (write generations).
     write_seq: u64,
-    /// By guest address: the flip of the last storage binding of an image there, and the
-    /// write generation (`write_seq`) by which guest memory there took newer bytes from the
-    /// CPU than any storage view written before it (`note_cpu_bytes`): block views older
-    /// than that are not copied into block-compressed textures (`block_copies`).
-    storage_frame: HashMap<u64, u64>,
-    cpu_seq: HashMap<u64, u64>,
     /// GPU-owned images with a known guest span, by address (see
     /// `note_overwrites`), the largest span, and how many are marked.
     owned: std::collections::BTreeMap<u64, Vec<ImageKey>>,
@@ -3647,7 +3666,7 @@ pub fn with<R>(f: impl FnOnce(&mut Images) -> R) -> R {
             let cmd = c.device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1)).expect("image cmd")[0];
             let fence = c.device.create_fence(&vk::FenceCreateInfo::default(), None).expect("image fence");
             let qp = upload_stamps();
-            *g = Some(Images { qp, map: HashMap::default(), by_base: HashMap::default(), gpu_bases: Default::default(), stencil_of: HashMap::default(), meta_of: Default::default(), meta_now: HashMap::default(), last_note: None, note_gen: 0, view_memo: memo_map(), key_memo: memo_map(), pending_clears: HashMap::default(), samplers: HashMap::default(), pool, cmd, fence, inflight: Default::default(), spare_cmds: Vec::new(), detile_free: Vec::new(), copy_pool: vk::CommandPool::null(), copy_spare: Vec::new(), copy_timeline: vk::Semaphore::null(), copy_value: 0, reported: HashMap::default(), uploads: 0, reuploads: 0, upload_bytes: 0, upload_ns: 0, write_seq: 0, storage_frame: HashMap::default(), cpu_seq: HashMap::default(), owned: Default::default(), max_span: 0, pending_overwrites: 0, overwritten_keys: Default::default(), pending_change: 0, pending_published: 0, scrub_keys: Vec::new(), scrub_gen: 0, scrub_at: 0, overwrite_clears: 0, overwrite_uploads: 0, partial_seen: Default::default(), dummies: HashMap::default(), depth_grows: 0, depth_feeds: Default::default(), refreshing: HashMap::default() });
+            *g = Some(Images { qp, map: HashMap::default(), by_base: HashMap::default(), gpu_bases: Default::default(), stencil_of: HashMap::default(), meta_of: Default::default(), meta_now: HashMap::default(), last_note: None, note_gen: 0, view_memo: memo_map(), key_memo: memo_map(), pending_clears: HashMap::default(), samplers: HashMap::default(), pool, cmd, fence, inflight: Default::default(), spare_cmds: Vec::new(), detile_free: Vec::new(), copy_pool: vk::CommandPool::null(), copy_spare: Vec::new(), copy_timeline: vk::Semaphore::null(), copy_value: 0, reported: HashMap::default(), uploads: 0, reuploads: 0, upload_bytes: 0, upload_ns: 0, write_seq: 0, owned: Default::default(), max_span: 0, pending_overwrites: 0, overwritten_keys: Default::default(), pending_change: 0, pending_published: 0, scrub_keys: Vec::new(), scrub_gen: 0, scrub_at: 0, overwrite_clears: 0, overwrite_uploads: 0, partial_seen: Default::default(), dummies: HashMap::default(), depth_grows: 0, depth_feeds: Default::default(), refreshing: HashMap::default() });
         }
     }
     let im = g.as_mut().unwrap();
@@ -5423,7 +5442,7 @@ impl Images {
             let mb = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
             d.cmd_pipeline_barrier(cmd, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::ALL_COMMANDS, vk::DependencyFlags::empty(), &[mb], &[], &[]);
         });
-        self.map_insert(new_key, Image { image, key: new_key, views: HashMap::default(), gpu_written: true, source: None, source_gen: None, hashes: [0; SLICES], checked_frame: 0, write_gen: prev.write_gen, block_gen: 0, gpu_parts: Vec::new(), mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(super::FRAMES.load(std::sync::atomic::Ordering::Relaxed)) });
+        self.map_insert(new_key, Image { image, key: new_key, views: HashMap::default(), gpu_written: true, source: None, source_gen: None, hashes: [0; SLICES], checked_frame: 0, write_gen: prev.write_gen, block_gen: 0, gpu_parts: Vec::new(), guest_hash: prev.guest_hash, mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(super::FRAMES.load(std::sync::atomic::Ordering::Relaxed)) });
         for v in self.stencil_of.values_mut() {
             if *v == old {
                 *v = new_key;
@@ -5635,26 +5654,12 @@ impl Images {
         out
     }
 
-    /// Guest memory at `base` took bytes from the CPU (`written`: a re-upload for a CPU write or
-    /// a file read) or a texture there was uploaded from it: storage views there written before
-    /// stop being block sources (`block_copies`, `tail_blocks`). An upload counts only when the
-    /// last storage view there was bound over 2 s ago: a texture the title's encoders just wrote
-    /// is created at its first use after them, from guest memory that never held their blocks.
-    /// (2026-12-08: a 256x256 BC6H texture streamed from the CPU at an address where the boot's
-    /// texture transcoder had written a 64x64 view two minutes before took mip 0 and the tail
-    /// from those stale views: pink clouds in the boss room of 1-1 again.)
-    fn note_cpu_bytes(&mut self, base: u64, written: bool) {
-        let Some(&at) = self.storage_frame.get(&base) else { return };
-        let now = super::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
-        if written || now.saturating_sub(at) > 120 {
-            self.cpu_seq.insert(base, self.write_seq);
-        }
-    }
-
-    /// Whether a storage view at `base` written at generation `wgen` is newer than the CPU's
-    /// bytes there (`note_cpu_bytes`).
-    fn view_current(&self, base: u64, wgen: u64) -> bool {
-        self.cpu_seq.get(&base).is_none_or(|&c| wgen > c)
+    /// Whether block view `i`'s guest bytes are as when GPU work last bound it for writing
+    /// (`Image::guest_hash`): else its memory was reused and its blocks are an earlier
+    /// texture's. (2026-12-08 here: a BC6H reflection cube at a recycled address took a
+    /// streamed texture's old views as mip 0 and its tail: pink fog in 1-1.)
+    fn guest_unchanged(i: &Image) -> bool {
+        i.guest_hash.is_some_and(|(n, h)| guest_hash_of(i.key.base, n) == Some(h))
     }
 
     /// The mip tail of block-compressed texture `k` stored through a view
@@ -5681,7 +5686,8 @@ impl Images {
             .flatten()
             .filter_map(|kk| self.map.get(kk))
             .filter(|i| i.gpu_written && !is_compressed(i.key.format) && !i.key.ty3d && i.key.levels == 1)
-            .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == lay.block_w && i.key.height == lay.block_h && i.write_gen > dst.block_gen && self.view_current(k.base, i.write_gen))
+            .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == lay.block_w && i.key.height == lay.block_h && i.write_gen > dst.block_gen)
+            .filter(|i| Self::guest_unchanged(i))
             .max_by_key(|i| i.write_gen)?;
         Some((src.image, src.write_gen, regions))
     }
@@ -5706,7 +5712,8 @@ impl Images {
                 .flatten()
                 .filter_map(|kk| self.map.get(kk))
                 .filter(|i| i.gpu_written && !is_compressed(i.key.format) && !i.key.ty3d)
-                .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == bw && i.key.height == bh && i.write_gen > dst.block_gen && self.view_current(k.base, i.write_gen))
+                .filter(|i| texel_bytes(i.key.format) == bytes && i.key.width == bw && i.key.height == bh && i.write_gen > dst.block_gen)
+                .filter(|i| Self::guest_unchanged(i))
                 .max_by_key(|i| i.write_gen);
             let tail = if super::tune::block_tails() { self.tail_blocks(k, dst, bytes) } else { None };
             if src.is_none() && tail.is_none() {
@@ -6195,9 +6202,8 @@ impl Images {
             self.refreshing.insert(key, wait.clone());
             FIRST_OUT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             REFRESH_JOBS.with(|j| j.borrow_mut().push(RefreshJob { key, image, t: *t, region, range: (t.base, n), parts: None, all: true, cause: 0, remap: None, wait, first: true, keep: Vec::new() }));
-            self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: false, source: Some(region), source_gen: super::track::gen_of(region), hashes: [0; SLICES], checked_frame: frame, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(frame) });
+            self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: false, source: Some(region), source_gen: super::track::gen_of(region), hashes: [0; SLICES], checked_frame: frame, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), guest_hash: None, mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(frame) });
             self.note_layout(key, t);
-            self.note_cpu_bytes(t.base, false);
             return Ok(key);
         }
         let ts = timed();
@@ -6248,9 +6254,8 @@ impl Images {
                 ms(t_watched, now)
             );
         }
-        self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: false, source: region, source_gen: region.and_then(super::track::gen_of), hashes, checked_frame: frame, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(frame) });
+        self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: false, source: region, source_gen: region.and_then(super::track::gen_of), hashes, checked_frame: frame, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), guest_hash: None, mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(frame) });
         self.note_layout(key, t);
-        self.note_cpu_bytes(t.base, false);
         Ok(key)
     }
 
@@ -6754,7 +6759,6 @@ impl Images {
             if slice_hash(b, n, s) != img.hashes[s] {
                 self.reuploads += 1;
                 self.report(format!("texture {:#x} {}x{} re-uploaded (CPU write)", t.base, t.width, t.height));
-                self.note_cpu_bytes(t.base, true);
                 REUPLOAD_CAUSE.with(|c| c.set(4));
                 // (`DS_SKIP_REUPLOADS`: timing only, the image keeps its contents.)
                 let r = self.upload_parts(image, key, t, Some(&[]), false);
@@ -6785,9 +6789,6 @@ impl Images {
                 super::track::Why::None => "?",
             });
             self.report(msg);
-            if matches!(why, super::track::Why::Fault(_) | super::track::Why::Written(_) | super::track::Why::Sampled | super::track::Why::HostWrite(_)) {
-                self.note_cpu_bytes(t.base, true);
-            }
             let t0 = std::time::Instant::now();
             REUPLOAD_CAUSE.with(|c| {
                 c.set(match why {
@@ -7032,7 +7033,7 @@ impl Images {
         } else {
             let (image, mem, bytes) = self.create_in(key, big_on_small_card(&key))?;
             self.to_general(image, key.format);
-            self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: true, source: None, source_gen: None, hashes: [0; SLICES], checked_frame: 0, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(super::FRAMES.load(std::sync::atomic::Ordering::Relaxed)) });
+            self.map_insert(key, Image { image, key, views: HashMap::default(), gpu_written: true, source: None, source_gen: None, hashes: [0; SLICES], checked_frame: 0, write_gen: 0, block_gen: 0, gpu_parts: Vec::new(), guest_hash: None, mip_gens: Vec::new(), span: 0, layout: None, overwritten: false, writer: 0, mem, bytes, used: UseStamp::new(super::FRAMES.load(std::sync::atomic::Ordering::Relaxed)) });
             self.gpu_bases.insert(key.base);
             crate::info!("images: new render target {:#x} {}x{} {:?} at flip {}", key.base, key.width, key.height, key.format, super::FRAMES.load(std::sync::atomic::Ordering::Relaxed));
             // DS_CAPTURE_NEW_RT=<hex base>: capture the frame after a render
@@ -8120,7 +8121,6 @@ impl Images {
         let vkey = (fmt, vt, t.base_level, levels.saturating_sub(t.base_level).max(1), base_layer, layer_count, swz, storage as u8 | (stencil as u8) << 1);
         if storage {
             self.write_seq += 1;
-            self.storage_frame.insert(key.base, super::FRAMES.load(std::sync::atomic::Ordering::Relaxed));
         }
         let seq = self.write_seq;
         if storage && matches!(key.format, vk::Format::R32_SFLOAT | vk::Format::R16_UNORM) && self.depth_feeds.insert(key.base) {
@@ -8137,6 +8137,11 @@ impl Images {
             }
             img.mip_gens[m] = seq;
             img.writer = BINDING_SHADER.with(|s| s.get());
+            if block_shaped(&key) {
+                let k = img.key;
+                let n = if img.span > 0 { img.span } else { k.width as u64 * k.height as u64 * k.layers.max(1) as u64 * texel_bytes(k.format) as u64 };
+                img.guest_hash = guest_hash_of(k.base, n).map(|h| (n, h));
+            }
             if !img.gpu_written {
                 crate::info!("images: {:#x} {}x{} {:?} becomes a storage image (was uploaded: {}; shader {:#x})", key.base, key.width, key.height, key.format, img.source.is_some(), BINDING_SHADER.with(|s| s.get()));
             }

@@ -1,4 +1,4 @@
-# Regaliant 0.1.10 – Fork-Build mit zwei Grafik-Fixes
+# Regaliant 0.1.10 – Fork-Build mit zwei Grafik-Fixes (fork.2)
 
 Inoffizieller Build von [Regaliant](https://github.com/SulphurS16/Regaliant) 0.1.10 aus dem Fork
 [MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). Er stammt **nicht** vom
@@ -9,7 +9,10 @@ Regaliant-Autor. Fehler in diesem Build bitte im Fork melden, nicht beim Origina
 1. **Pinke Nebel und regenbogenfarbene Flächen behoben.** Der Port hat in manche
    blockkomprimierten Texturen (Reflexions-Probes) uralte Daten aus wiederverwendetem
    Grafikspeicher kopiert. Zu sehen war das als pinker Nebel und bunt rauschende beleuchtete
-   Flächen, z. B. am Kessel, an den bunten Fenstern und im Bossraum von 1-1.
+   Flächen, z. B. am Kessel, an den bunten Fenstern und im Bossraum von 1-1. Die Prüfung, ob die
+   Daten noch zur Textur gehören, stammt aus
+   [Monumental](https://github.com/v-maxson/Monumental) (Commit `cbcbc1a`, GPL v3), das denselben
+   Fehler unabhängig gefunden hat.
 2. **Flimmern am Turm im Tutorial behoben (NVIDIA RTX 30 und älter).** Diese Karten bekommen jetzt
    die vorsichtigere Shader-Übersetzung, die das Original bisher nur Karten ab der RTX 50, AMD und
    Intel gab. RTX 40 und RTX 50 sind davon nicht betroffen.
