@@ -3058,6 +3058,12 @@ impl Exec {
                     if let Some(s) = dsurf.as_ref().filter(|s| s.base == super::img_watch()) {
                         let tag = format!("DRAW slice {}{}", s.slice, if z_write { " zw" } else { "" });
                         self.img_tag(&tag);
+                        // (`DS_IMG_NOWORKER=1`, diagnosis: a parallel worker's chunk stops at a draw
+                        // into the watched image; the graphics command processor records it.)
+                        if self.par_worker && std::env::var_os("DS_IMG_NOWORKER").is_some() {
+                            self.stop("draws into the watched image");
+                            return Err(super::STOPPED.into());
+                        }
                     }
                 }
                 if draw_traces() {
