@@ -471,6 +471,14 @@ pub fn bind_wait_on() -> bool {
 /// Bindings that waited (`bind_wait_on`).
 pub static BIND_WAITS: AtomicU64 = AtomicU64::new(0);
 
+fn submitted_only() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_FWD_SUBMITTED").ok().as_deref() == Some("1"))
+}
+
+/// Workers' draw reads that found an entry of theirs not yet submitted (`DS_FWD_SUBMITTED`).
+static UNSUB_REFUSED: AtomicU64 = AtomicU64::new(0);
+
 /// `DS_FWD_WPART` (diagnosis, 2026-12-11): parts of forwarding switched off inside parallel
 /// workers' chunks only. Bit 1: `uncovered` covers nothing there (a worker waits for the copy's
 /// GPU work or stops as without forwarding); bit 2: `word_or` and `overlay` serve no forwarded
@@ -733,7 +741,24 @@ pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
     if !held && !reads.iter().any(|&(a, n)| a < hi && lo < a + n) {
         return None;
     }
+    // `DS_FWD_SUBMITTED=1` (diagnosis): a worker's draw reads covered only by entries whose copy
+    // has been submitted (a batch number), not by those still in a batch being recorded.
+    let unsub: Vec<u64> = if chunk_why == Some(3) && submitted_only() {
+        ENTRIES.read().iter().filter(|e| e.seq == 0).map(|e| e.id).collect()
+    } else {
+        Vec::new()
+    };
     with_local_span(|v, (lo, hi)| {
+        let v: std::borrow::Cow<[LocalEntry]> = if unsub.is_empty() {
+            std::borrow::Cow::Borrowed(v)
+        } else {
+            let kept: Vec<LocalEntry> = v.iter().filter(|e| !unsub.contains(&e.5)).cloned().collect();
+            if kept.len() != v.len() {
+                UNSUB_REFUSED.fetch_add(1, Ordering::Relaxed);
+            }
+            std::borrow::Cow::Owned(kept)
+        };
+        let v: &[LocalEntry] = &v;
         if !reads.iter().any(|&(a, n)| a < hi && lo < a + n && v.iter().any(|e| e.0 < a + n && a < e.0 + e.1)) {
             return None;
         }
@@ -1522,7 +1547,7 @@ pub fn status_line() -> String {
         return String::new();
     }
     let kinds: Vec<String> = (0..7).map(|i| format!("{}/{}", WHY_COVERED[i].load(Ordering::Relaxed), WHY_PARTIAL[i].load(Ordering::Relaxed))).collect();
-    let kinds = format!("    workers' reads covered whole/partly by kind (cp, cs reads, cs textures, draw reads, draw textures, indices, snapshots): {}; workers' bindings over forwarded words that waited for the GPU: {}\n", kinds.join(", "), BIND_WAITS.load(Ordering::Relaxed));
+    let kinds = format!("    workers' reads covered whole/partly by kind (cp, cs reads, cs textures, draw reads, draw textures, indices, snapshots): {}; workers' bindings over forwarded words that waited for the GPU: {}; workers' draw reads over copies not yet submitted: {}\n", kinds.join(", "), BIND_WAITS.load(Ordering::Relaxed), UNSUB_REFUSED.load(Ordering::Relaxed));
     let names: std::collections::HashMap<u8, String> = crate::engine::allocators().into_iter().map(|a| (a.id, a.name)).collect();
     let mut owners: Vec<(u8, u64, u64)> = (0..256usize).map(|i| (i as u8, BY_OWNER[i][0].load(Ordering::Relaxed), BY_OWNER[i][1].load(Ordering::Relaxed))).filter(|x| x.1 > 0).collect();
     owners.sort_by(|a, b| b.1.cmp(&a.1));
