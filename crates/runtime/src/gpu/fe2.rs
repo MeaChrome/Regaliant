@@ -4287,7 +4287,10 @@ pub fn traced(a: u64, b: u64) -> Option<u64> {
 /// Logs an event on the traced page `p` with its state.
 pub fn trace_event(p: u64, what: &str) {
     static N: AtomicU64 = AtomicU64::new(0);
-    if N.fetch_add(1, Ordering::Relaxed) >= 4000 {
+    // (`DS_FE2_TRACE_MAX`: events logged at most, default 4000.)
+    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let max = *MAX.get_or_init(|| std::env::var("DS_FE2_TRACE_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4000));
+    if N.fetch_add(1, Ordering::Relaxed) >= max {
         return;
     }
     let st = match chunk(p, false) {
@@ -4309,7 +4312,7 @@ pub fn trace_event(p: u64, what: &str) {
         }
         None => "no chunk".into(),
     };
-    crate::info!("fe2 trace {p:#x} at flip {} on {}: {what} [{st}]", super::FRAMES.load(Ordering::Relaxed), std::thread::current().name().unwrap_or("?"));
+    crate::info!("fe2 trace {p:#x} at flip {} (f{}) on {}: {what} [{st}]", super::FRAMES.load(Ordering::Relaxed), crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, std::thread::current().name().unwrap_or("?"));
 }
 
 /// CPU writes to these pages were found (by a take).
