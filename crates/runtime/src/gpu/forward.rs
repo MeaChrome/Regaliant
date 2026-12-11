@@ -468,6 +468,12 @@ pub fn bind_wait_on() -> bool {
     *V.get_or_init(|| std::env::var("DS_FWD_BINDWAIT").ok().as_deref() != Some("0"))
 }
 
+/// `DS_FWD_BINDWAIT=2` (diagnosis): the bindings' 4 KiB pages are checked, not their bytes.
+pub fn bind_wait_pages() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_FWD_BINDWAIT").ok().as_deref() == Some("2"))
+}
+
 /// Bindings that waited (`bind_wait_on`).
 pub static BIND_WAITS: AtomicU64 = AtomicU64::new(0);
 

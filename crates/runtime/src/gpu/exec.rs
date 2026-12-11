@@ -20456,7 +20456,15 @@ impl Exec {
                         // the GPU reads it itself, so the copy's GPU work must have left them
                         // there (`forward::bind_wait_on`).
                         if fwd_snap.is_none() && self.par_worker && size > 0 && !found.tr.plan.resources[i].written && super::forward::bind_wait_on() {
-                            let parts = super::forward::covered_parts(base, size);
+                            // (`DS_FWD_BINDWAIT=2`: over the binding's 4 KiB pages: an upload of a
+                            // page the CPU wrote carries the page's other words as guest memory holds
+                            // them, the copy's result not yet written back among them.)
+                            let parts = if super::forward::bind_wait_pages() {
+                                let (lo, hi) = (base & !0xfff, (base + size + 0xfff) & !0xfff);
+                                super::forward::covered_parts(lo, hi - lo)
+                            } else {
+                                super::forward::covered_parts(base, size)
+                            };
                             if !parts.is_empty() {
                                 let n = super::forward::BIND_WAITS.fetch_add(1, Ordering::Relaxed);
                                 if n < 16 {
