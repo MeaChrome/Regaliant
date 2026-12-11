@@ -147,6 +147,13 @@ pub static FLUSHES: AtomicU64 = AtomicU64::new(0);
 pub static SYNC_WHY: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 /// SYNC_WHY at the last `profile reset` (per-window counts).
 static SYNC_WHY_AT_RESET: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// `DS_FWD_HELDSTOP` (default on; 0 off): a parallel worker's chunk that reads what the held
+/// work before its run writes stops, forwarded words or not (`sync_for_full`).
+fn held_stop_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_FWD_HELDSTOP").ok().as_deref() != Some("0"))
+}
+
 pub const SYNC_CP: usize = 0;
 pub const SYNC_CS_READS: usize = 1;
 pub const SYNC_CS_TEXTURES: usize = 2;
@@ -18094,8 +18101,12 @@ impl Exec {
         }
         if let Some(w) = self.held_run_writes.as_ref().filter(|w| w.overlaps_any(reads)) {
             // (Words a copy recorded before left there are read as forwarded, as
-            // `sync_for_reads` takes them: no wait for that copy.)
-            let left = super::forward::uncovered(reads);
+            // `sync_for_reads` takes them: no wait for that copy. Not in a parallel worker's
+            // chunk (`DS_FWD_HELDSTOP`, default on): the held work's own write there was not in
+            // its run's plan, whose entry was an earlier view's copy into the per-view block
+            // (0x10088800d0+0x40, 1-1's tunnel); the chunk drew with that view's words and lit
+            // grass and leaves flashed for a frame (2026-12-11).)
+            let left = if self.par_worker && held_stop_on() { None } else { super::forward::uncovered(reads) };
             let left: &[(u64, u64)] = left.as_deref().unwrap_or(reads);
             if let Some(&(a, n)) = left.iter().find(|&&(a, n)| w.overlaps(a, n)) {
                 HELD_RUN_STOPS[0].fetch_add(1, Ordering::Relaxed);
