@@ -453,7 +453,29 @@ fn init_inner() -> Result<(), String> {
                 exts.push(e.as_ptr());
             }
         }
+        // (`DS_VK_SYNC_ONLY=1`, diagnosis: the validation layer's synchronization checks alone,
+        // through VK_EXT_validation_features, which the layer itself offers.)
+        let sync_only = validation && std::env::var_os("DS_VK_SYNC_ONLY").is_some();
+        let layer_exts = if sync_only { entry.enumerate_instance_extension_properties(Some(validation_name)).unwrap_or_default() } else { Vec::new() };
+        let vf_name = c"VK_EXT_validation_features";
+        let sync_only = sync_only && layer_exts.iter().any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == vf_name);
+        if sync_only {
+            exts.push(vf_name.as_ptr());
+        }
+        let vf_enable = [vk::ValidationFeatureEnableEXT::SYNCHRONIZATION_VALIDATION];
+        let vf_disable = [
+            vk::ValidationFeatureDisableEXT::CORE_CHECKS,
+            vk::ValidationFeatureDisableEXT::THREAD_SAFETY,
+            vk::ValidationFeatureDisableEXT::OBJECT_LIFETIMES,
+            vk::ValidationFeatureDisableEXT::API_PARAMETERS,
+            vk::ValidationFeatureDisableEXT::SHADERS,
+        ];
+        let mut vf = vk::ValidationFeaturesEXT::default().enabled_validation_features(&vf_enable).disabled_validation_features(&vf_disable);
         let ici = vk::InstanceCreateInfo::default().application_info(&app).enabled_layer_names(&layers).enabled_extension_names(&exts);
+        let ici = if sync_only { ici.push_next(&mut vf) } else { ici };
+        if validation {
+            crate::info!("Vulkan validation: {}", if sync_only { "synchronization checks only (DS_VK_SYNC_ONLY)" } else if std::env::var_os("DS_VK_SYNC_ONLY").is_some() { "the layer offers no VK_EXT_validation_features: its default checks" } else { "the layer's default checks" });
+        }
         let instance = entry.create_instance(&ici, None).map_err(|e| format!("vkCreateInstance: {e}"))?;
         init_stage(2);
         if validation {
