@@ -19080,7 +19080,19 @@ impl Exec {
         }
         self.snap_used = off + n;
         let at = off;
-        unsafe { std::ptr::copy_nonoverlapping(al as *const u8, ptr.add(at as usize), n as usize) };
+        // With the forwarded copies' words in place (`forward::overlay`): guest memory can still
+        // hold a destination's words from before its copy, which a parallel worker's batch,
+        // recorded beside the batch with the copy, does not see pending (2026-12-11: one-frame
+        // flashes in 1-1, missing shadows and black grass, gone when the workers took no
+        // forwarded words; the per-view block at 0x1008880010 is such a tiny buffer).
+        if super::forward::active() {
+            let mut w = vec![0u32; (n / 4) as usize];
+            unsafe { std::ptr::copy_nonoverlapping(al as *const u32, w.as_mut_ptr(), w.len()) };
+            super::forward::overlay(al, &mut w);
+            unsafe { std::ptr::copy_nonoverlapping(w.as_ptr() as *const u8, ptr.add(at as usize), n as usize) };
+        } else {
+            unsafe { std::ptr::copy_nonoverlapping(al as *const u8, ptr.add(at as usize), n as usize) };
+        }
         snap_count(n, !reuse);
         if self.held {
             // (Taken before the stretch settles: checked then, as a shared copy is.)
