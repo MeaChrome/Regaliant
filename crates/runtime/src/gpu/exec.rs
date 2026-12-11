@@ -20441,6 +20441,24 @@ impl Exec {
                             size = size.min(n.next_multiple_of(16));
                         }
                         let fwd_snap = if read_only && matches!(*res_i, Resolved::Buffer(_) | Resolved::Global(_, Some(_))) { self.snapshot_forwarded(base, size) } else { None };
+                        // A worker's binding over forwarded words that no snapshot replaces:
+                        // the GPU reads it itself, so the copy's GPU work must have left them
+                        // there (`forward::bind_wait_on`).
+                        if fwd_snap.is_none() && self.par_worker && size > 0 && !found.tr.plan.resources[i].written && super::forward::bind_wait_on() {
+                            let parts = super::forward::covered_parts(base, size);
+                            if !parts.is_empty() {
+                                let n = super::forward::BIND_WAITS.fetch_add(1, Ordering::Relaxed);
+                                if n < 16 {
+                                    crate::info!("gpu[{}]: a worker's binding {base:#x}+{size:#x} ({}) of shader {:#x} reads forwarded words {:x?}: it waits for their GPU work", self.name, match *res_i { Resolved::Buffer(_) => "buffer", Resolved::Global(_, Some(_)) => "sized pointer", _ => "unsized pointer" }, p.addr, &parts[..parts.len().min(4)]);
+                                }
+                                super::forward::no_cover(true);
+                                self.sync_for(&parts, SYNC_DRAW_READS);
+                                super::forward::no_cover(false);
+                                if self.stopped {
+                                    return Err(STOPPED.into());
+                                }
+                            }
+                        }
                         let mut tiny = if fwd_snap.is_some() { fwd_snap } else if (tiny_ok && super::tune::copy_snap() && super::forward::is_copy_hash(p.code_hash)) || imm.is_some() { self.snapshot_as(base, size, 4096, false, imm.is_some()) } else { None };
                         if listed {
                             if tiny.is_none() {

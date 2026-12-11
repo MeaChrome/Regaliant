@@ -432,6 +432,45 @@ fn why_mask() -> u32 {
     })
 }
 
+thread_local! {
+    /// Reads synced while set are taken as covered by nothing (`no_cover`).
+    static NO_COVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While `on`, `uncovered` covers nothing on this thread (a wait for the GPU work itself).
+pub fn no_cover(on: bool) {
+    NO_COVER.with(|c| c.set(on));
+}
+
+/// The parts of [base, base + size) the entries this thread reads cover (a parallel worker's
+/// chunk: its run's plan), in no order.
+pub fn covered_parts(base: u64, size: u64) -> Vec<(u64, u64)> {
+    if size == 0 || !active() {
+        return Vec::new();
+    }
+    let end = base + size;
+    with_local_span(|v, (lo, hi)| {
+        if end <= lo || hi <= base {
+            return Vec::new();
+        }
+        v.iter().filter(|e| e.0 < end && base < e.0 + e.1).map(|e| (e.0.max(base), (e.0 + e.1).min(end) - e.0.max(base))).collect()
+    })
+}
+
+/// `DS_FWD_BINDWAIT` (default on; 0 off): a parallel worker's binding that forwarded entries
+/// overlap and no snapshot replaces (`exec::bind_stage`) waits for the GPU work writing the
+/// overlap. The GPU reads such a binding (the mirror, a home) itself, not the forwarded words
+/// its stage read on the CPU, and the batch with the copy, recorded beside the chunk's, had not
+/// left its result there yet: one-frame flashes at 1-1's tunnel (lit grass and leaves, missing
+/// shadows), gone with no draw reads covered in workers (`DS_FWD_WHY`, 2026-12-11).
+pub fn bind_wait_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_FWD_BINDWAIT").ok().as_deref() != Some("0"))
+}
+
+/// Bindings that waited (`bind_wait_on`).
+pub static BIND_WAITS: AtomicU64 = AtomicU64::new(0);
+
 /// `DS_FWD_WPART` (diagnosis, 2026-12-11): parts of forwarding switched off inside parallel
 /// workers' chunks only. Bit 1: `uncovered` covers nothing there (a worker waits for the copy's
 /// GPU work or stops as without forwarding); bit 2: `word_or` and `overlay` serve no forwarded
@@ -679,7 +718,7 @@ pub fn check_line() -> Option<String> {
 /// words there, so GPU work writing them need not complete first). None:
 /// nothing covered (use `reads` as they are).
 pub fn uncovered(reads: &[(u64, u64)]) -> Option<Vec<(u64, u64)>> {
-    if !active() || wpart_off(1) {
+    if !active() || wpart_off(1) || NO_COVER.with(|c| c.get()) {
         return None;
     }
     let chunk_why = in_chunk().then(|| WHY.with(|c| c.get()));
@@ -1483,7 +1522,7 @@ pub fn status_line() -> String {
         return String::new();
     }
     let kinds: Vec<String> = (0..7).map(|i| format!("{}/{}", WHY_COVERED[i].load(Ordering::Relaxed), WHY_PARTIAL[i].load(Ordering::Relaxed))).collect();
-    let kinds = format!("    workers' reads covered whole/partly by kind (cp, cs reads, cs textures, draw reads, draw textures, indices, snapshots): {}\n", kinds.join(", "));
+    let kinds = format!("    workers' reads covered whole/partly by kind (cp, cs reads, cs textures, draw reads, draw textures, indices, snapshots): {}; workers' bindings over forwarded words that waited for the GPU: {}\n", kinds.join(", "), BIND_WAITS.load(Ordering::Relaxed));
     let names: std::collections::HashMap<u8, String> = crate::engine::allocators().into_iter().map(|a| (a.id, a.name)).collect();
     let mut owners: Vec<(u8, u64, u64)> = (0..256usize).map(|i| (i as u8, BY_OWNER[i][0].load(Ordering::Relaxed), BY_OWNER[i][1].load(Ordering::Relaxed))).filter(|x| x.1 > 0).collect();
     owners.sort_by(|a, b| b.1.cmp(&a.1));
