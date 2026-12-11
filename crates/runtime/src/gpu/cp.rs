@@ -3470,6 +3470,9 @@ impl Cp {
         let mut own_waits: Vec<u64> = Vec::new();
         let mut cwrites: Vec<(u64, u64, u8)> = Vec::new();
         let mut cp_writes: Vec<(u64, u64, u64)> = Vec::new();
+        // The compute program as the run goes (`forward::is_copy_addr`; the graphics queue only).
+        let copy_watch = super::tune::forward_copies() && !self.compute;
+        let mut cs_pgm = ((self.reg(Space::Sh, 0x20C) as u64) | ((self.reg(Space::Sh, 0x20D) as u64 & 0xFF) << 32)) << 8;
         let run_end = loop {
             if c >= end || !valid(c, 4) {
                 break c;
@@ -3499,10 +3502,25 @@ impl Cp {
             if next > end || !valid(c, 4 * (n + 1)) {
                 break c;
             }
-            // (Register writes, most of a run's packets, are state that no check below takes.)
+            // (Register writes, most of a run's packets, are state that no check below takes;
+            // the compute program's address is followed for the per-view copy kernel.)
+            if matches!(opc, op::SET_SH_REG | op::SET_SH_REG_INDEX) && copy_watch {
+                let off = (f.rd(c + 4) & 0xFFFF) as u64;
+                for k in 0..n.saturating_sub(1) {
+                    match off + k {
+                        0x20C => cs_pgm = (cs_pgm & !(0xFFFF_FFFFu64 << 8)) | ((f.rd(c + 8 + 4 * k) as u64) << 8),
+                        0x20D => cs_pgm = (cs_pgm & !(0xFFu64 << 40)) | (((f.rd(c + 8 + 4 * k) as u64) & 0xFF) << 40),
+                        _ => {}
+                    }
+                }
+            }
             if matches!(opc, op::SET_CONTEXT_REG | op::SET_CONTEXT_REG_INDEX | op::SET_SH_REG | op::SET_SH_REG_INDEX | op::SET_UCONFIG_REG | op::SET_UCONFIG_REG_INDEX) {
                 c = next;
                 continue;
+            }
+            if copy_watch && matches!(opc, op::DISPATCH_DIRECT | op::DISPATCH_INDIRECT) && super::forward::is_copy_addr(cs_pgm) {
+                why = 0x134;
+                break c;
             }
             let at = c;
             let p = |i: u64| f.rd(at + 4 * (1 + i));

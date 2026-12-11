@@ -22323,6 +22323,9 @@ impl Exec {
         // updates, `tune copy_update`, they were level under front end 2 and
         // had corrupted meshes during loads: removed on 2026-11-01.)
         let forward_here = super::tune::forward_copies() && (!self.deferred || self.past_grow || (self.past && super::forward::held())) && indirect.is_none() && self.name == "gpu-gfx" && !super::resident::mirror_mode();
+        if self.name == "gpu-gfx" && super::tune::forward_copies() && super::forward::is_copy_kernel(&p) {
+            super::forward::note_copy_addr(p.addr);
+        }
         // Diagnosis (`DS_FE2_CHECK_COPIES=1`): a copy kernel's dispatch on a
         // queue whose copies are not forwarded (compute queues, the graphics
         // queue's workers) is checked once its batch completed against the

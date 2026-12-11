@@ -159,6 +159,29 @@ static RECENT_COPIES: Mutex<std::collections::VecDeque<(Arc<str>, u64, u64, u64)
 /// kernel's goes into `RECENT_COPIES` with its destination.
 /// Whether `code_hash` is the copy kernel's (once a dispatch of it was recognized).
 #[inline]
+/// The program addresses the per-view copy kernel was seen at (`note_copy_addr`): the graphics
+/// queue's parallel runs end before its dispatches (`Cp::plan_scan`), so the command processor
+/// records the copy itself, forwards it, and the run after it is planned with its entry. A copy
+/// inside a run went unseen by its later chunks, which took the view before's per-view block
+/// (2026-12-11: one-frame flashes in 1-1, missing shadows and black grass; gone with the workers
+/// taking no forwarded words, `DS_FWD_WORKERS=0`, and their run's planned entries consistent).
+static COPY_ADDRS: RwLock<Vec<u64>> = RwLock::new(Vec::new());
+
+pub fn note_copy_addr(addr: u64) {
+    if !COPY_ADDRS.read().contains(&addr) {
+        let mut v = COPY_ADDRS.write();
+        if !v.contains(&addr) {
+            v.push(addr);
+            crate::info!("forward: the per-view copy kernel at {addr:#x}: parallel runs end before its dispatches");
+        }
+    }
+}
+
+#[inline]
+pub fn is_copy_addr(addr: u64) -> bool {
+    addr != 0 && COPY_ADDRS.read().contains(&addr)
+}
+
 pub fn is_copy_hash(code_hash: u64) -> bool {
     code_hash != 0 && COPY_HASH.load(Ordering::Relaxed) == code_hash
 }
