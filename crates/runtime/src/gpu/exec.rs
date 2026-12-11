@@ -7133,6 +7133,8 @@ static SHADOW_FULL: AtomicU64 = AtomicU64::new(0);
 /// batch, not taken for lack of space, bytes copied.
 static SNAPS: AtomicU64 = AtomicU64::new(0);
 static SNAPS_REUSED: AtomicU64 = AtomicU64::new(0);
+/// Parallel workers' bindings taken from a snapshot of forwarded words (`snapshot_forwarded`).
+pub static FWD_SNAPS: AtomicU64 = AtomicU64::new(0);
 static SNAPS_FULL: AtomicU64 = AtomicU64::new(0);
 static SNAP_COPIED: AtomicU64 = AtomicU64::new(0);
 thread_local! {
@@ -19039,17 +19041,38 @@ impl Exec {
     }
 
     fn snapshot_as(&mut self, base: u64, size: u64, limit: u64, reuse: bool, cpu_data: bool) -> Option<(vk::Buffer, u64, u64)> {
+        self.snapshot_how(base, size, limit, reuse, cpu_data, false)
+    }
+
+    /// A parallel worker's read-only binding that forwarded copies cover whole
+    /// (`forward::uncovered`: nothing left): a snapshot of the forwarded words, whatever GPU work
+    /// still writes there. Bound otherwise (the mirror, a home), the GPU read the range as the
+    /// batch with the copy, recorded beside this one, had not yet left it: one-frame flashes in
+    /// 1-1 with the per-view block (missing shadows, black grass), gone when the workers took no
+    /// forwarded words (`DS_FWD_WORKERS=0`, 2026-12-11).
+    fn snapshot_forwarded(&mut self, base: u64, size: u64) -> Option<(vk::Buffer, u64, u64)> {
+        if !self.par_worker || self.held || size == 0 || size > 65536 || !super::forward::active() {
+            return None;
+        }
+        if !super::forward::uncovered(&[(base, size)]).is_some_and(|v| v.is_empty()) {
+            return None;
+        }
+        FWD_SNAPS.fetch_add(1, Ordering::Relaxed);
+        self.snapshot_how(base, size, 65536, false, false, true)
+    }
+
+    fn snapshot_how(&mut self, base: u64, size: u64, limit: u64, reuse: bool, cpu_data: bool, forwarded: bool) -> Option<(vk::Buffer, u64, u64)> {
         // Held batches copy at their start instead: on the GPU, after the
         // work they follow (whose writes a copy taken now would miss). Data
         // only the CPU writes (`cpu_data`: the immediate-mode quads' vertices,
         // `snap_prog`) is taken in held batches too, noted as a held read so
         // the stretch's checks see it (FINDINGS.md 2026-12-02: their bytes
         // never changed between recording and the stretch's commit).
-        if size == 0 || size > limit || self.snap_failed || (self.held && !cpu_data) || super::homes::overlaps(base, size) {
+        if size == 0 || size > limit || self.snap_failed || (self.held && !cpu_data) || (!forwarded && super::homes::overlaps(base, size)) {
             return None;
         }
         let r = [(base, size)];
-        if CP_WRITES.latest(&r).is_some() || INFLIGHT.latest(&r).is_some() || self.overlaps_pending(&r) {
+        if !forwarded && (CP_WRITES.latest(&r).is_some() || INFLIGHT.latest(&r).is_some() || self.overlaps_pending(&r)) {
             return None;
         }
         let al = base & !15;
@@ -20415,7 +20438,8 @@ impl Exec {
                         if let Some(n) = imm {
                             size = size.min(n.next_multiple_of(16));
                         }
-                        let mut tiny = if (tiny_ok && super::tune::copy_snap() && super::forward::is_copy_hash(p.code_hash)) || imm.is_some() { self.snapshot_as(base, size, 4096, false, imm.is_some()) } else { None };
+                        let fwd_snap = if read_only && matches!(*res_i, Resolved::Buffer(_) | Resolved::Global(_, Some(_))) { self.snapshot_forwarded(base, size) } else { None };
+                        let mut tiny = if fwd_snap.is_some() { fwd_snap } else if (tiny_ok && super::tune::copy_snap() && super::forward::is_copy_hash(p.code_hash)) || imm.is_some() { self.snapshot_as(base, size, 4096, false, imm.is_some()) } else { None };
                         if listed {
                             if tiny.is_none() {
                                 let why = if imm.is_none() { 0 } else { self.snap_refusal(base, size, 4096, true) };

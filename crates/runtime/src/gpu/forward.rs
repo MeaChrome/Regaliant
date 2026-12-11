@@ -598,7 +598,7 @@ fn check_words(addr: u64, out: &[u32], served: &[(u64, u64, u64)]) {
 
 /// The check's counts for the status line.
 pub fn check_line() -> Option<String> {
-    check_on().then(|| format!("fwd check: {} words checked, {} later copies seen, {} planned words differing", CHECK_WORDS.load(Ordering::Relaxed), CHECK_LATER.load(Ordering::Relaxed), CHECK_DIFFERS.load(Ordering::Relaxed)))
+    Some(format!("workers' forwarded snapshots {}; fwd check: {} words checked, {} later copies seen, {} planned words differing", super::exec::FWD_SNAPS.load(Ordering::Relaxed), CHECK_WORDS.load(Ordering::Relaxed), CHECK_LATER.load(Ordering::Relaxed), CHECK_DIFFERS.load(Ordering::Relaxed)))
 }
 
 /// `reads` without the parts entries cover (the reader took the forwarded
