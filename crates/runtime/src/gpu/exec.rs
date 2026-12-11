@@ -16381,13 +16381,16 @@ impl Exec {
         let (wname, w_c) = BATCHES.lock().iter().find(|x| x.seq == s).map(|x| (x.name.clone(), x.on_c)).unwrap_or_default();
         let same_queue = w_c == self.batch_c;
         UPLOAD_HAZARDS[same_queue as usize].fetch_add(1, Ordering::Relaxed);
-        if UPLOAD_HAZARDS[2].fetch_add(1, Ordering::Relaxed) < 40 {
+        if UPLOAD_HAZARDS[2].fetch_add(1, Ordering::Relaxed) < 20000 {
             crate::info!(
-                "gpu: upload hazard: {} (on the {} queue) uploads {a:#x}..{b:#x} into the mirror while batch {s} of {wname} (the {} queue) writing it is unfinished (done {done}), flip {}",
+                "gpu: upload hazard: {} (on the {} queue{}{}) uploads {a:#x}..{b:#x} into the mirror while batch {s} of {wname} (the {} queue) writing it is unfinished (done {done}), flip {} f{}",
                 self.name,
                 if self.batch_c { "compute" } else { "main" },
+                if self.par_worker { ", a parallel worker" } else { "" },
+                if self.held { ", held" } else { "" },
                 if w_c { "compute" } else { "main" },
-                super::FRAMES.load(Ordering::Relaxed)
+                super::FRAMES.load(Ordering::Relaxed),
+                crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1
             );
         }
     }
