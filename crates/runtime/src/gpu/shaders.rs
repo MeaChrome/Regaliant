@@ -2289,6 +2289,10 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
     }
+    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_plain_program(code_hash) {
+        spec.per_lane = false;
+        spec.lane_votes = false;
+    }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
     spec.sg_waves = sg_wave_program(code_hash) && !plain_modes();
     spec.sg_appends = append_program(code_hash) && !plain_modes();
@@ -2313,6 +2317,22 @@ fn plain_modes() -> bool {
         _ => None,
     });
     forced.unwrap_or_else(|| !super::vk::subgroup_modes_checked())
+}
+
+/// PER_LANE_PROGRAMS entries translated in the plain mode on NVIDIA designs before the RTX 40
+/// series (`vk::nvidia_pre_ada`), by the same FNV-1a of their words. The tiled lighting pass cs
+/// 0x10088ab600 per lane drew the tutorial's tower with a flickering edge on an RTX 3090 (gone
+/// with this pass alone plain, `DS_PER_LANE_OFF=1`, 2026-12-12); the other passes per lane drew
+/// it right. Plain only here, so the other programs keep their speed: the earlier remedy (every
+/// program plain, maximal reconvergence, NaN preservation on the RTX 30 series) cost ~4.5% on
+/// the benchmark route.
+const PRE_ADA_PLAIN_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92];
+
+/// Program hashes found in PRE_ADA_PLAIN_PROGRAMS.
+static PRE_ADA_PLAIN_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn pre_ada_plain_program(code_hash: u64) -> bool {
+    code_hash != 0 && PRE_ADA_PLAIN_HASHES.iter().any(|h| h.load(std::sync::atomic::Ordering::Relaxed) == code_hash)
 }
 
 /// Program hashes found in SG_WAVE_PROGRAMS.
@@ -2445,6 +2465,13 @@ fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
     }
     let Some(index) = PER_LANE_PROGRAMS.iter().position(|p| p.0 == id) else { return };
     let (_, what, votes) = PER_LANE_PROGRAMS[index];
+    if PRE_ADA_PLAIN_PROGRAMS.contains(&id) && !pre_ada_plain_program(hash) {
+        for slot in &PRE_ADA_PLAIN_HASHES {
+            if slot.compare_exchange(0, hash, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
+                break;
+            }
+        }
+    }
     if per_lane_program(hash) {
         return;
     }
