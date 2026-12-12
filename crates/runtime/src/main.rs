@@ -1103,6 +1103,12 @@ fn poll_control(path: &Path, offset: &mut u64) {
                 renderdoc::capture(n)
             }
             "rdlist" => renderdoc::list(),
+            "seam" => {
+                let v = parts.next().and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(2);
+                gpu::vk::defer::SEAM_LEAD_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
+                crate::info!("control: seam mode {v} at flip {}", crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed));
+                Ok(())
+            }
             "uplog" => {
                 gpu::exec::UPLOAD_LOG_ON.store(parts.next() != Some("0"), std::sync::atomic::Ordering::Relaxed);
                 Ok(())
@@ -2500,6 +2506,7 @@ This happens when other software takes that range. Restart the PC and try again.
     let mut cfg = parse_args();
     // (Diagnosis: RenderDoc before Vulkan, `DS_RENDERDOC=1`.)
     renderdoc::init();
+    gpu::vk::defer::seam_init();
     // (Diagnosis: `DS_CONTROL=<file>`, the control file without `--control`: the launcher passes
     // no arguments of its own.)
     if cfg.control.is_none() {

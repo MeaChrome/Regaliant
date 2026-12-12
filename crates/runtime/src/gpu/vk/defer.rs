@@ -545,13 +545,17 @@ impl Lists {
         if *raw != 0 && !l.ops.is_empty() {
             let cb = into.unwrap_or(vk::CommandBuffer::from_raw(*raw));
             let mut ranges: [(u32, u32, bool); 3] = [(0, 0, false); 3];
-            for (k, c) in cuts.iter().enumerate().take(3) {
+            // (`seam 1`, diagnosis: leading barriers kept, never cut.)
+            let keep_lead = SEAM_LEAD_MODE.load(Ordering::Relaxed) == 1;
+            let mut n = 0;
+            for c in cuts.iter().filter(|c| !(keep_lead && c.kind == SEAM_LEAD)).take(3) {
                 let s = l.seams[c.kind];
-                ranges[k] = (s.0, s.1, c.light);
+                ranges[n] = (s.0, s.1, c.light);
+                n += 1;
             }
             STATS[S_OPS].fetch_add(l.ops.len() as u64, Ordering::Relaxed);
             STATS[S_WORDS].fetch_add(l.arena.len() as u64, Ordering::Relaxed);
-            unsafe { play_list_cut(cb, &mut l, skip, &ranges[..cuts.len().min(3)]) };
+            unsafe { play_list_cut(cb, &mut l, skip, &ranges[..n]) };
         }
         if which == 0 {
             STATS[S_BATCHES].fetch_add(1, Ordering::Relaxed);
@@ -561,9 +565,51 @@ impl Lists {
     }
 }
 
+/// Seamless chunks' leading barriers (`seam` control, `DS_SEAM`): 0 cut,
+/// an attachment-only barrier in their place; 1 kept (full barrier); 2 cut,
+/// the barrier in their place also makes earlier shader writes visible to
+/// later shader, index, vertex and indirect reads (a run's earlier part's
+/// dispatches, such as the per-view copy kernel, before a later part's
+/// draws).
+pub static SEAM_LEAD_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `DS_SEAM` at boot.
+pub fn seam_init() {
+    if let Some(v) = std::env::var("DS_SEAM").ok().and_then(|v| v.trim().parse::<u8>().ok()) {
+        SEAM_LEAD_MODE.store(v.min(2), Ordering::Relaxed);
+    }
+}
+
 /// Seamless chunks' attachment-only barrier (`Cut::light`): earlier
 /// attachment writes before later attachment accesses, by region.
 unsafe fn light_barrier(cb: vk::CommandBuffer) {
+    if SEAM_LEAD_MODE.load(Ordering::Relaxed) == 2 {
+        let src = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS | vk::PipelineStageFlags::COMPUTE_SHADER;
+        let dst = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+            | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
+            | vk::PipelineStageFlags::DRAW_INDIRECT
+            | vk::PipelineStageFlags::VERTEX_INPUT
+            | vk::PipelineStageFlags::VERTEX_SHADER
+            | vk::PipelineStageFlags::FRAGMENT_SHADER
+            | vk::PipelineStageFlags::COMPUTE_SHADER;
+        let mb = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE | vk::AccessFlags::SHADER_WRITE)
+            .dst_access_mask(
+                vk::AccessFlags::COLOR_ATTACHMENT_READ
+                    | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
+                    | vk::AccessFlags::INDIRECT_COMMAND_READ
+                    | vk::AccessFlags::INDEX_READ
+                    | vk::AccessFlags::VERTEX_ATTRIBUTE_READ
+                    | vk::AccessFlags::UNIFORM_READ
+                    | vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE,
+            );
+        unsafe { (real().fp_v1_0().cmd_pipeline_barrier)(cb, src, dst, vk::DependencyFlags::empty(), 1, &mb, 0, null(), 0, null()) };
+        return;
+    }
     let st = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
     let mb = vk::MemoryBarrier::default()
         .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE)
