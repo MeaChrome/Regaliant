@@ -22,7 +22,9 @@ official release.
    now get the more careful shader translation that upstream gave only to RTX 50, AMD and Intel
    cards. RTX 40 and RTX 50 cards are not affected.
 
-   ![The tutorial tower with the fix (RTX 30 series)](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-fixed.jpg)
+   ![Tower flicker in 0.1.10 on an RTX 30 series card (watch the edges)](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-flicker-0.1.10.gif)
+
+   ![The tutorial tower with the fix](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-fixed.jpg)
 
 3. **One-frame shadow flashes are fixed.** In the tunnel at the start of 1-1 and in the boss room,
    grass, leaves and ivy flashed lit for a single frame several times a minute because their
