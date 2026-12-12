@@ -2775,6 +2775,10 @@ impl Exec {
                 SHADOW_STOPS.fetch_add(1, Ordering::Relaxed);
             }
         }
+        // (7: such draws of workers left out: what the frame looks like without them.)
+        if shadow_draw && shadow_mode == 7 {
+            return Ok(false);
+        }
         if shadow_draw && shadow_mode == 2 {
             let incomplete = super::super::forward::covered_incomplete(&vs.reads) || ps.as_ref().is_some_and(|p| super::super::forward::covered_incomplete(&p.reads));
             if incomplete {
@@ -5231,7 +5235,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(6);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(7);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }
