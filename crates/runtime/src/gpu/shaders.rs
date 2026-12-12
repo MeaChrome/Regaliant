@@ -2406,6 +2406,19 @@ pub(crate) fn note_program(code: &[u32], insts: &[rdna::Inst], hash: u64) {
     note_append(0, insts, hash);
 }
 
+/// `DS_PER_LANE_OFF=1,3` (diagnosis, boot): the PER_LANE_PROGRAMS entries at these places
+/// (counted from 1, in the list's order) are translated in the plain mode, one by one, to find
+/// which of them draws wrong on a device (the tutorial tower's flicker on an RTX 3090).
+fn per_lane_off(index: usize) -> bool {
+    static OFF: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    OFF.get_or_init(|| {
+        std::env::var("DS_PER_LANE_OFF")
+            .map(|v| v.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).collect())
+            .unwrap_or_default()
+    })
+    .contains(&(index + 1))
+}
+
 /// Notes a decoded program found in PER_LANE_PROGRAMS, NO_LOCKSTEP_PROGRAMS
 /// or SG_WAVE_PROGRAMS (by its hash).
 fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
@@ -2430,8 +2443,13 @@ fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
             }
         }
     }
-    let Some(&(_, what, votes)) = PER_LANE_PROGRAMS.iter().find(|p| p.0 == id) else { return };
+    let Some(index) = PER_LANE_PROGRAMS.iter().position(|p| p.0 == id) else { return };
+    let (_, what, votes) = PER_LANE_PROGRAMS[index];
     if per_lane_program(hash) {
+        return;
+    }
+    if per_lane_off(index) {
+        crate::info!("shader {addr:#x}: not per lane ({what}; DS_PER_LANE_OFF)");
         return;
     }
     // (The vote list first: a preparation that finds the program per lane
