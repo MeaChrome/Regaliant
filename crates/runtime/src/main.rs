@@ -458,10 +458,9 @@ fn poll_control(path: &Path, offset: &mut u64) {
             }
         }
     }
-    if buf.is_empty() {
-        return;
-    }
-    for line in buf.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    CONTROL_QUEUE.lock().extend(buf.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from));
+    while let Some(line) = next_control_line() {
+        let line = line.as_str();
         let mut parts = line.split_whitespace();
         let cmd = parts.next().unwrap_or("");
         let flip = gpu::FRAMES.load(std::sync::atomic::Ordering::Relaxed);
@@ -1612,6 +1611,53 @@ fn poll_control(path: &Path, offset: &mut u64) {
 /// control file's next lines (tools/devscript.sh scripts pressing buttons at
 /// their own points, e.g. at a boss's fog door).
 pub static INJECTED: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
+/// Control lines not yet run: those after a `wait` or `waittext` that holds (`next_control_line`).
+static CONTROL_QUEUE: parking_lot::Mutex<std::collections::VecDeque<String>> = parking_lot::Mutex::new(std::collections::VecDeque::new());
+/// A hold on the control lines: until when, and the text that ends it early (with the text
+/// number it waits from).
+static CONTROL_HOLD: parking_lot::Mutex<Option<(std::time::Instant, Option<(String, u64)>)>> = parking_lot::Mutex::new(None);
+
+/// The next control line to run, none while a hold lasts. `wait <ms>` holds the lines after it
+/// that long; `waittext <secs> <text>` until the text hooks log a text containing <text> (at most
+/// <secs>): a script of presses can go into the control file at once.
+fn next_control_line() -> Option<String> {
+    loop {
+        {
+            let mut h = CONTROL_HOLD.lock();
+            if let Some((until, text)) = h.as_ref() {
+                let now = std::time::Instant::now();
+                let seen = text.as_ref().is_some_and(|(t, m)| exception::text_since(t, *m));
+                if !seen && now < *until {
+                    return None;
+                }
+                if let Some((t, _)) = text {
+                    if seen {
+                        info!("control: waittext '{t}' seen");
+                    } else {
+                        warn!("control: waittext '{t}' not seen in time");
+                    }
+                }
+                *h = None;
+            }
+        }
+        let line = CONTROL_QUEUE.lock().pop_front()?;
+        let mut p = line.splitn(3, char::is_whitespace);
+        match p.next() {
+            Some("wait") => {
+                let ms = p.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(1000);
+                *CONTROL_HOLD.lock() = Some((std::time::Instant::now() + Duration::from_millis(ms), None));
+            }
+            Some("waittext") => {
+                let secs = p.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(60.0).clamp(0.1, 3600.0);
+                let text = p.next().unwrap_or("").trim().to_string();
+                info!("control: waittext '{text}' (at most {secs} s)");
+                *CONTROL_HOLD.lock() = Some((std::time::Instant::now() + Duration::from_secs_f64(secs), Some((text, exception::text_mark()))));
+            }
+            _ => return Some(line),
+        }
+    }
+}
 
 /// `fscan` state: page hashes, candidate pages, their copies, candidate
 /// float addresses.

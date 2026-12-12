@@ -886,6 +886,26 @@ extern "sysv64" fn text_hook_entry(regs: *const u64, index: u32) {
         s = s.chars().take(n as usize).collect();
     }
     crate::log::write(crate::log::Level::Info, format_args!("text: {s}"));
+    let mut t = TEXTS.lock();
+    let seq = t.0 + 1;
+    t.0 = seq;
+    t.1.push_back((seq, s));
+    if t.1.len() > 256 {
+        t.1.pop_front();
+    }
+}
+
+/// The texts the text hooks logged (the last 256, numbered), for the control file's `waittext`.
+static TEXTS: parking_lot::Mutex<(u64, std::collections::VecDeque<(u64, String)>)> = parking_lot::Mutex::new((0, std::collections::VecDeque::new()));
+
+/// The number of the last text logged.
+pub fn text_mark() -> u64 {
+    TEXTS.lock().0
+}
+
+/// Whether a text containing `needle` was logged after `mark`.
+pub fn text_since(needle: &str, mark: u64) -> bool {
+    TEXTS.lock().1.iter().any(|(n, s)| *n > mark && s.contains(needle))
 }
 
 pub fn install_breakpoint(addr: u64) -> Result<(), String> {
