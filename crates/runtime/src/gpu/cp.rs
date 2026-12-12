@@ -6768,6 +6768,9 @@ impl Cp {
                                 let ty = self.reg(Space::Uc, crate::hle::libs::agc_cmd::REG_VGT_INDEX_TYPE) & 3;
                                 indirect = Some(format!("args {w:?} locs {vtx_loc:#x}/{inst_loc:#x} index {:#x} type {ty} size {}{}", self.index_base, self.index_count, self.index_range(w[2], w[0])));
                             }
+                            if args_recheck_on() {
+                                args_recheck_note(a, w, !self.main_gfx);
+                            }
                             let sz = self.index_size();
                             let ok = sz.is_some() && self.cpu_args_base_ok(vtx_loc, inst_loc);
                             idraw_part(1, laps);
@@ -8113,5 +8116,51 @@ mod tests {
             *x = 1.0;
         }
         assert_eq!(cost_firsts(&g, 4, 16, 3, 2), Some(vec![4, 8, 12]));
+    }
+}
+
+/// `DS_ARGS_RECHECK=1` (diagnosis): indexed indirect draws' arguments read on the CPU, read
+/// again 3 ms later by a thread of their own; those that changed logged (with the reader: a
+/// parallel worker or not, and the flip).
+fn args_recheck_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_ARGS_RECHECK").ok().as_deref() == Some("1"))
+}
+
+static ARGS_RECHECK: parking_lot::Mutex<std::collections::VecDeque<(Instant, u64, [u32; 5], bool, u64)>> = parking_lot::Mutex::new(std::collections::VecDeque::new());
+
+fn args_recheck_note(a: u64, w: [u32; 5], worker: bool) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("args-recheck".into()).spawn(|| {
+            let (mut all, mut changed) = (0u64, 0u64);
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                let now = Instant::now();
+                let due: Vec<_> = {
+                    let mut q = ARGS_RECHECK.lock();
+                    let mut v = Vec::new();
+                    while q.front().is_some_and(|e| now.duration_since(e.0) >= std::time::Duration::from_millis(3)) {
+                        v.push(q.pop_front().unwrap());
+                    }
+                    v
+                };
+                for (_, a, w, worker, f) in due {
+                    all += 1;
+                    let n = unsafe { [rd32(a), rd32(a + 4), rd32(a + 8), rd32(a + 12), rd32(a + 16)] };
+                    if n != w {
+                        changed += 1;
+                        if changed <= 3000 {
+                            crate::info!("args recheck: f{f} {} {a:#x} read {w:?}, 3 ms later {n:?} ({changed} of {all})", if worker { "worker" } else { "main" });
+                        }
+                    }
+                }
+            }
+        });
+    });
+    let f = crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1;
+    let mut q = ARGS_RECHECK.lock();
+    if q.len() < 200_000 {
+        q.push_back((Instant::now(), a, w, worker, f));
     }
 }
