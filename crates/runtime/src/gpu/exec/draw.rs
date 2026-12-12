@@ -2754,6 +2754,27 @@ impl Exec {
                 self.note_sync();
             }
         }
+        // (4: a 500 us sleep instead, no sync: whether time alone does it. 5: a wait for the
+        // covering copies' batch to complete, no sync of the reads, no re-preparation.)
+        if shadow_draw && shadow_mode == 4 {
+            thread_local! { static LAST4: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) }; }
+            if LAST4.with(|c| c.replace(self.batch_count)) != self.batch_count {
+                SHADOW_WAITS.fetch_add(1, Ordering::Relaxed);
+                let t = std::time::Instant::now();
+                while t.elapsed() < std::time::Duration::from_micros(500) {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        if shadow_draw && shadow_mode == 5 {
+            let seq = super::super::forward::covering_seq(&vs.reads).max(ps.as_ref().map_or(0, |p| super::super::forward::covering_seq(&p.reads)));
+            if seq != 0 && seq != u64::MAX && seq > super::done_now() {
+                SHADOW_WAITS.fetch_add(1, Ordering::Relaxed);
+                super::wait_done_for(seq, std::time::Duration::from_millis(100));
+            } else if seq == u64::MAX {
+                SHADOW_STOPS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         if shadow_draw && shadow_mode == 2 {
             let incomplete = super::super::forward::covered_incomplete(&vs.reads) || ps.as_ref().is_some_and(|p| super::super::forward::covered_incomplete(&p.reads));
             if incomplete {
@@ -5210,7 +5231,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(3);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(5);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }

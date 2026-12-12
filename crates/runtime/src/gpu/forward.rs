@@ -502,6 +502,21 @@ pub fn covered_incomplete(reads: &[(u64, u64)]) -> bool {
     ENTRIES.read().iter().any(|e| ids.contains(&e.id) && (e.seq == 0 || e.seq > done))
 }
 
+/// The latest batch of the copies whose entries this thread reads over `reads` (0: none listed;
+/// u64::MAX: one not yet submitted).
+pub fn covering_seq(reads: &[(u64, u64)]) -> u64 {
+    if !active() {
+        return 0;
+    }
+    let ids: Vec<u64> = with_local_span(|v, (lo, hi)| {
+        v.iter().filter(|e| e.0 < hi && lo < e.0 + e.1 && reads.iter().any(|&(a, n)| e.0 < a + n && a < e.0 + e.1)).map(|e| e.5).collect()
+    });
+    if ids.is_empty() {
+        return 0;
+    }
+    ENTRIES.read().iter().filter(|e| ids.contains(&e.id)).map(|e| if e.seq == 0 { u64::MAX } else { e.seq }).max().unwrap_or(0)
+}
+
 /// `DS_FWD_WPART` (diagnosis, 2026-12-11): parts of forwarding switched off inside parallel
 /// workers' chunks only. Bit 1: `uncovered` covers nothing there (a worker waits for the copy's
 /// GPU work or stops as without forwarding); bit 2: `word_or` and `overlay` serve no forwarded
