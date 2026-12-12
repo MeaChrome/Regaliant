@@ -2290,16 +2290,16 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         spec.lane_votes = spec.per_lane && votes;
     }
     if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_plain_wanted() && pre_ada_plain_program(code_hash) {
-        // Per lane with its EXEC branches decided per subgroup (`Spec::lane_votes`): its light-mask
-        // unions (`s_orn2_saveexec` enabling every lane, then DPP rows, v_permlanex16, v_readlane
-        // of lanes 31 and 63) read lanes that skipped a region; decided per invocation those had
-        // left and the reads found no value (undefined in Vulkan: an RTX 40 read what the wave
-        // needed, an RTX 3090 not). `DS_PRE_ADA_MODE=plain`: the plain mode instead.
-        if pre_ada_mode_plain() {
+        // Plain. `DS_PRE_ADA_MODE=votes` (diagnosis): per lane with its EXEC branches decided per
+        // subgroup (`Spec::lane_votes`) instead, for its light-mask unions (`s_orn2_saveexec`
+        // enabling every lane, then DPP rows, v_permlanex16, v_readlane of lanes 31 and 63) and
+        // screen-space differences (DPP quad_perm, row_ror 8) that read lanes which skipped a
+        // region: on the RTX 3090 that left less flicker at the tower, not none (2026-12-12).
+        if pre_ada_mode_votes() {
+            spec.lane_votes = true;
+        } else {
             spec.per_lane = false;
             spec.lane_votes = false;
-        } else {
-            spec.lane_votes = true;
         }
     }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
@@ -2344,9 +2344,9 @@ fn pre_ada_plain_wanted() -> bool {
     !*OFF.get_or_init(|| std::env::var("DS_PRE_ADA_PLAIN").ok().as_deref() == Some("0"))
 }
 
-fn pre_ada_mode_plain() -> bool {
-    static PLAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PLAIN.get_or_init(|| std::env::var("DS_PRE_ADA_MODE").ok().as_deref() == Some("plain"))
+fn pre_ada_mode_votes() -> bool {
+    static VOTES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VOTES.get_or_init(|| std::env::var("DS_PRE_ADA_MODE").ok().as_deref() == Some("votes"))
 }
 
 /// Program hashes found in PRE_ADA_PLAIN_PROGRAMS.
