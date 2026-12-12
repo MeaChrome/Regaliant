@@ -17422,6 +17422,21 @@ impl Exec {
             }
         }
         for (c, run) in runs {
+            // (`DS_CLEAR_LOG=1`, diagnosis: each layered run's outcome, with the metadata's
+            // unfinished GPU or CP writer.)
+            let clog = clear_log_on() && run.is_some();
+            let pend = if clog {
+                let r = [(c.meta, 64u64)];
+                INFLIGHT.latest(&r).filter(|&s| s > done_seq()).unwrap_or(0).max(CP_WRITES.latest(&r).filter(|&s| s > done_seq()).unwrap_or(0))
+            } else {
+                0
+            };
+            let nm = if clog { self.name.clone() } else { String::new() };
+            let say = |what: &str| {
+                if clog {
+                    crate::info!("clearlog f{} [{}] {:#x} layers {:?} meta {:#x} {} {what} (pending writer {pend})", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, nm, c.key.base, run, c.meta, if c.known.is_some() { "fill" } else { "read" });
+                }
+            };
             let v = match c.known {
                 Some(v) => {
                     FAST_CLEARS_KNOWN.fetch_add(1, Ordering::Relaxed);
@@ -17490,6 +17505,7 @@ impl Exec {
                                 self.name
                             );
                         }
+                        say("REFUSED");
                         continue;
                     }
                 }
@@ -17513,6 +17529,7 @@ impl Exec {
             let what = if super::images::is_depth(k.format) {
                 // HTILE: 0 = depth and stencil cleared; all ones = expanded.
                 if v == u32::MAX {
+                    say("EXPANDED (no clear)");
                     continue;
                 }
                 if v != 0 {
@@ -17544,6 +17561,9 @@ impl Exec {
                 }
             };
             self.barrier();
+            if clog {
+                crate::info!("clearlog f{} [{}] {:#x} layers {:?} meta {:#x} applied {v:#x} (pending writer {pend})", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, k.base, run, c.meta);
+            }
             FAST_CLEARS.fetch_add(1, Ordering::Relaxed);
             self.ops[OP_FAST_CLEARS] += 1;
             static SEEN: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
@@ -23628,4 +23648,10 @@ pub fn status() -> String {
             REAP_NS[2].load(Ordering::Relaxed) / 1_000_000,
             WAIT_EXTENDED.load(Ordering::Relaxed)
         )
+}
+
+/// `DS_CLEAR_LOG=1` (diagnosis): layered depth fast clears' outcomes logged (`record_fast_clears`).
+fn clear_log_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_CLEAR_LOG").ok().as_deref() == Some("1"))
 }
