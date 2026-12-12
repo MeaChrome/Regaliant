@@ -2744,6 +2744,15 @@ impl Exec {
         // (`shadow_mode`: 0 off, 1 such a draw waits for that copy instead, 2 it stops the chunk.)
         let shadow_mode = shadow_mode();
         let shadow_draw = self.par_worker && shadow_mode != 0 && depth_surface(cp).is_some_and(|s| s.layers > 1);
+        // (3: a full barrier before the first such draw of each batch the worker records,
+        // no wait: whether a hazard inside the worker's batch is what the wait hid.)
+        if shadow_draw && shadow_mode == 3 {
+            thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) }; }
+            if LAST.with(|c| c.replace(self.batch_count)) != self.batch_count {
+                SHADOW_WAITS.fetch_add(1, Ordering::Relaxed);
+                self.end_rendering_then_barrier();
+            }
+        }
         if shadow_draw && shadow_mode == 2 {
             let incomplete = super::super::forward::covered_incomplete(&vs.reads) || ps.as_ref().is_some_and(|p| super::super::forward::covered_incomplete(&p.reads));
             if incomplete {
@@ -5180,7 +5189,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(2);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(3);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }

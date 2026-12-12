@@ -1106,7 +1106,7 @@ fn poll_control(path: &Path, offset: &mut u64) {
             "shadow" => {
                 // `shadow <0|1|2>` (diagnosis): what parallel workers do at draws into layered depth
                 // targets (`gpu::exec::draw::shadow_mode`): 0 nothing, 1 wait, 2 stop.
-                match parts.next().and_then(|v| v.parse::<u8>().ok()).filter(|v| *v <= 2) {
+                match parts.next().and_then(|v| v.parse::<u8>().ok()).filter(|v| *v <= 3) {
                     Some(v) => {
                         gpu::exec::draw::SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
                         info!(
@@ -1117,7 +1117,7 @@ fn poll_control(path: &Path, offset: &mut u64) {
                         );
                         Ok(())
                     }
-                    None => Err("usage: shadow <0|1|2>".into()),
+                    None => Err("usage: shadow <0|1|2|3>".into()),
                 }
             }
             "decalwait" => {
