@@ -650,6 +650,13 @@ fn take_chunks(w: &Worker, run: &Run, name: &str, k: usize, census: bool) {
         }
         cp.chunk_costs = run.timed.then(|| Vec::with_capacity(512));
         super::forward::chunk_view(run.fwd_plan.clone());
+        // (Diagnosis, shadow mode 6: 500 us before every chunk a worker records, graphics queue only.)
+        if k == 0 && super::exec::draw::shadow_mode() == 6 {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_micros(500) {
+                std::hint::spin_loop();
+            }
+        }
         lap(1, &mut t);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cp.run_chunk(from, to)));
         super::forward::chunk_view(None);
