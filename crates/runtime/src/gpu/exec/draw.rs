@@ -303,6 +303,7 @@ thread_local! {
     /// signature.
     static REP_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REP_SIG: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
+    static REP_BUFS: std::cell::RefCell<Vec<(usize, u32, u64, u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 static REP_CHECKED: AtomicU64 = AtomicU64::new(0);
 static REP_DIFFER: AtomicU64 = AtomicU64::new(0);
@@ -4097,6 +4098,8 @@ impl Exec {
                 }
             }
             sig[5] = fnv(fnv(fnv(sig[5], vp.x.to_bits() as u64), vp.width.to_bits() as u64), vp.height.to_bits() as u64);
+            let bufs_now: Vec<(usize, u32, u64, u64, u64)> = bounds.iter().enumerate().flat_map(|(st, b)| b.bufs.iter().map(move |(k, bi)| (st, *k, ash::vk::Handle::as_raw(bi.buffer), bi.offset, bi.range))).collect();
+            let bufs_last = REP_BUFS.with(|c| c.replace(bufs_now.clone()));
             let (want, last) = (REP_CHECK.with(|c| c.replace(false)), REP_SIG.with(|c| c.replace(sig)));
             if want {
                 let names = ["pipeline", "vs words", "ps words", "buffers", "images", "viewport"];
@@ -4106,7 +4109,15 @@ impl Exec {
                     let m = REP_DIFFER.fetch_add(1, Ordering::Relaxed) + 1;
                     if m <= 400 || m.is_power_of_two() {
                         let into = self.rendering.as_ref().and_then(|r| r.depth.as_ref()).map_or(0, |t| t.key.base);
-                        crate::info!("repeat check: f{} [{}] vs {:#x} ps {ps_addr:#x} depth {into:#x}: differs in {} ({m} of {n})", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, vs.addr, diff.join(", "));
+                        let bd: Vec<String> = bufs_now
+                            .iter()
+                            .filter(|x| !bufs_last.contains(x))
+                            .map(|&(st, k, b, o, r)| {
+                                let was = bufs_last.iter().find(|y| y.0 == st && y.1 == k).map_or("none".to_string(), |y| format!("{:x}+{:#x}/{:#x}", y.2 & 0xfffff, y.3, y.4));
+                                format!("stage {st} binding {k}: {was} -> {:x}+{o:#x}/{r:#x}", b & 0xfffff)
+                            })
+                            .collect();
+                        crate::info!("repeat check: f{} [{}] vs {:#x} ps {ps_addr:#x} depth {into:#x}: differs in {} ({m} of {n}): {}", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, vs.addr, diff.join(", "), bd.join("; "));
                     }
                 }
             }
