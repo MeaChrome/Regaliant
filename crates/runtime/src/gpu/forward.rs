@@ -1346,6 +1346,17 @@ pub fn submitted(ids: &[u64], seq: u64) {
     for e in g.iter_mut() {
         if ids.contains(&e.id) {
             e.seq = seq;
+            // (Image watch, diagnosis: a copy over the per-view block's view matrix, its batch
+            // and the words' hash as draw tags hash them, `m%04x`.)
+            const VM: u64 = 0x10088800d0;
+            if super::exec::img_watch() != 0 && e.base <= VM && VM + 0x40 <= e.base + 4 * e.words.len() as u64 {
+                let k0 = ((VM - e.base) / 4) as usize;
+                let mut h: u64 = 0xcbf29ce484222325;
+                for k in 0..16 {
+                    h = (h ^ e.words[k0 + k] as u64).wrapping_mul(0x100000001b3);
+                }
+                crate::info!("fwdcopy seq {seq} m{:04x} entry {} f{} [{}]", h & 0xffff, e.id, super::FRAMES.load(Ordering::Relaxed), e.queue);
+            }
             if trace_on(e.base, 4 * e.words.len() as u64) {
                 trace_life(format_args!("entry {} {:#x} submitted in batch {seq}", e.id, e.base));
             }
