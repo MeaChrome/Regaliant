@@ -2750,7 +2750,8 @@ impl Exec {
             thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) }; }
             if LAST.with(|c| c.replace(self.batch_count)) != self.batch_count {
                 SHADOW_WAITS.fetch_add(1, Ordering::Relaxed);
-                self.end_rendering_then_barrier();
+                // (As a title's synchronization asks for it: `barrier_if_wanted` before the draw.)
+                self.note_sync();
             }
         }
         if shadow_draw && shadow_mode == 2 {
