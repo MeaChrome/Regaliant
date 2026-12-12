@@ -2213,6 +2213,13 @@ impl Exec {
     /// index size, the others its arguments. Its indices must lie in the
     /// home the draw before bound (bound again at their offset).
     pub fn draw_repeat_cpu(&mut self, index: (u64, u32), count: u32, instances: u32, base_vertex: i32, first_instance: u32) -> bool {
+        // (Shadow modes 13/14, diagnosis: parallel workers, or the command processors that are
+        // not, repeat no draw.)
+        match shadow_mode() {
+            13 if self.par_worker => return false,
+            14 if !self.par_worker => return false,
+            _ => {}
+        }
         let Some(mut r) = self.repeat.take() else { return false };
         if DEVICE_LOST.load(Ordering::Relaxed) || !self.recording || self.stopped || self.batch_count != r.batch || self.cmd_uses.get() != r.uses || self.rendering.is_none() || index.1 != r.index.1 || sync_mode() {
             return false;
@@ -5273,7 +5280,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(12);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(14);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }
