@@ -1436,6 +1436,8 @@ struct ActiveWait {
     since: Instant,
     /// The value the label sampler saw last (`u64::MAX` before its first look).
     seen: AtomicU64,
+    /// The waiting command processor (diagnosis).
+    who: String,
 }
 
 static ACTIVE_WAITS: parking_lot::Mutex<Vec<ActiveWait>> = parking_lot::Mutex::new(Vec::new());
@@ -7569,7 +7571,7 @@ impl Cp {
             f.store(true, Ordering::SeqCst);
         }
         let hit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        ACTIVE_WAITS.lock().push(ActiveWait { addr: a, wide, func, mask, reference, hit: hit.clone(), since: Instant::now(), seen: AtomicU64::new(u64::MAX) });
+        ACTIVE_WAITS.lock().push(ActiveWait { addr: a, wide, func, mask, reference, hit: hit.clone(), since: Instant::now(), seen: AtomicU64::new(u64::MAX), who: self.name.clone() });
         ensure_label_sampler();
         ACTIVE_COUNT.fetch_add(1, Ordering::AcqRel);
         let t0 = Instant::now();
@@ -8163,4 +8165,10 @@ fn args_recheck_note(a: u64, w: [u32; 5], worker: bool) {
     if q.len() < 200_000 {
         q.push_back((Instant::now(), a, w, worker, f));
     }
+}
+
+/// The command processors blocking on the label-sized word at `a` now (diagnosis).
+pub(super) fn waiters_now(a: u64) -> String {
+    let a = a & !7;
+    ACTIVE_WAITS.lock().iter().filter(|w| w.addr & !7 == a).map(|w| w.who.clone()).collect::<Vec<_>>().join(",")
 }

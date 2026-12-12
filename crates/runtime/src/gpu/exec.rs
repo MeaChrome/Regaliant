@@ -18989,7 +18989,10 @@ impl Exec {
                 // Another queue already blocks on it: submit at the next packet.
                 if super::tune::label_early() && super::cp::waited_now(a) {
                     self.submit_request.store(true, Ordering::SeqCst);
-                    LABEL_EARLY.fetch_add(1, Ordering::Relaxed);
+                    let n = LABEL_EARLY.fetch_add(1, Ordering::Relaxed);
+                    if img_watch() != 0 && n < 3000 {
+                        crate::info!("label early: f{} [{}] label {a:#x} = {v:#x}, waited by {}", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, super::cp::waiters_now(a));
+                    }
                 }
             }
         }
