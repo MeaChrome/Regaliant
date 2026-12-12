@@ -9061,11 +9061,6 @@ static SUBMIT_CV: parking_lot::Condvar = parking_lot::Condvar::new();
 static SUBMITTED: Mutex<u64> = Mutex::new(0);
 static SUBMITTED_CV: parking_lot::Condvar = parking_lot::Condvar::new();
 
-/// The next batch number (diagnosis).
-pub fn next_seq() -> u64 {
-    NEXT_SEQ.load(Ordering::SeqCst)
-}
-
 /// The highest batch submitted to Vulkan (diagnosis).
 pub fn submitted_seq() -> u64 {
     *SUBMITTED.lock()
