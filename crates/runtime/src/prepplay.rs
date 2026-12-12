@@ -37,6 +37,10 @@ use std::time::{Duration, Instant};
 pub enum Stage {
     NewGame,
     Tour,
+    /// The benchmark (`crate::bench`, from Monumental's, GPL v3: github.com/v-maxson/Monumental):
+    /// a short route through levels from the new game's save, in a window, with sound and the
+    /// player's settings, measured (`bench_script`).
+    Bench,
 }
 
 impl Stage {
@@ -44,6 +48,7 @@ impl Stage {
         match s {
             "newgame" => Some(Stage::NewGame),
             "tour" => Some(Stage::Tour),
+            "bench" => Some(Stage::Bench),
             _ => None,
         }
     }
@@ -52,6 +57,7 @@ impl Stage {
         match self {
             Stage::NewGame => "newgame",
             Stage::Tour => "tour",
+            Stage::Bench => "bench",
         }
     }
 }
@@ -323,8 +329,17 @@ pub fn setup(stage: Stage, cfg: &mut crate::Config) {
         crate::set_unless_given("DS_TEXT_HOOK", TEXT_HOOK);
         std::env::set_var("DS_IME_TEXT", NAME);
     }
-    crate::audio::SILENT.store(true, Relaxed);
     crate::input::SYSTEM_OFF.store(true, Relaxed);
+    // The benchmark plays as the player would see and hear it: the rest of the setup is the
+    // preparation's (as Monumental's benchmark does).
+    if stage == Stage::Bench {
+        let runtime = paths.runtime();
+        cfg.paths = paths.clone();
+        cfg.cache = Some(store.clone());
+        let _ = SETUP.set(Setup { stage, player_user: player.user.clone(), player_paths: player, own_paths: paths, progress: cfg.progress.clone(), runtime, store, threads: 0, chunk: None, deadline: None });
+        return;
+    }
+    crate::audio::SILENT.store(true, Relaxed);
     // The game's TAA, whatever upscaler the copied settings choose: DLSS's Streamline needs to see
     // every frame's present and a self-play run presents nothing, and XeSS or FSR would spend GPU
     // time on frames no one sees. (Until 2026-11-25 a saved upscaler never took effect at a
@@ -409,7 +424,7 @@ fn prepare_files(s: &Setup) {
             let _ = std::fs::remove_file(f);
         }
     }
-    if s.stage == Stage::Tour {
+    if matches!(s.stage, Stage::Tour | Stage::Bench) {
         newgame_save_for_part(paths);
     }
 }
@@ -466,8 +481,9 @@ pub fn start() {
     prepare_files(s);
     crate::log::tap_on();
     crate::info!(
-        "prepare-play: stage {} (the shader preparation's self-play: no window, no sound, the system's controllers, keyboard and mouse left alone; its settings, saves and title folders in {})",
+        "prepare-play: stage {} ({}; the system's controllers, keyboard and mouse left alone; its settings, saves and title folders in {})",
         s.stage.name(),
+        if s.stage == Stage::Bench { "the benchmark: a window, sound and the player's settings" } else { "the shader preparation's self-play: no window, no sound" },
         crate::paths().cache.display()
     );
     // A part of the levels begun after the preparation's time is up: the store is marked
@@ -495,7 +511,7 @@ pub fn start() {
             let _ = std::fs::remove_file(&args);
             NEWGAME_STEPS
         }
-        Stage::Tour => match tour_script(crate::game::source()) {
+        Stage::Tour | Stage::Bench => match if s.stage == Stage::Bench { bench_script(crate::game::source()) } else { tour_script(crate::game::source()) } {
             Ok((text, views)) => {
                 // (No '-' in the name: `automate_loadfile=#/prepare-tour.txt` failed to execute,
                 // its usage printed, 2026-11-19.)
@@ -516,7 +532,7 @@ pub fn start() {
     // The compute programs' guessed variants (the launcher's former first step, `--precompile-all`)
     // made beside the play on threads of the lowest priority: the CPU the play leaves idle
     // (`DS_PREPARE_BACKGROUND=0`: none, a test).
-    if std::env::var("DS_PREPARE_BACKGROUND").ok().as_deref() != Some("0") {
+    if s.stage != Stage::Bench && std::env::var("DS_PREPARE_BACKGROUND").ok().as_deref() != Some("0") {
         // (The new game's waits run in real time: its list at full speed meanwhile, the
         // launcher's compute step after it then has that much less to make. `DS_PREPARE_NG_FULL=0`:
         // at the lowest priority as in the levels, a test.)
@@ -534,8 +550,14 @@ pub fn start() {
         let r = match stage {
             Stage::NewGame => p.newgame(),
             Stage::Tour => p.tour(),
+            Stage::Bench => p.bench(),
         };
         let code = match r {
+            Ok(()) if stage == Stage::Bench => {
+                p.done();
+                crate::info!("prepare-play: the benchmark played to its end in {:.0} s", p.t0.elapsed().as_secs_f64());
+                0
+            }
             Ok(()) => {
                 // (Past the deadline the queued pipelines get less time.)
                 p.drain(if past_deadline() { 30 } else { 180 });
@@ -1125,6 +1147,98 @@ impl Play {
         self.sleep(3.0)
     }
 
+    /// Into the game from the save, then the route's start (`start`, its first marker): the
+    /// save's load in seconds and the log mark from where the route's lines are read.
+    fn into_game(&mut self, start: &str) -> Result<(f64, usize), End> {
+        self.title()?;
+        self.step("the main menu: the save continued");
+        let m = self.w.mark();
+        if !self.cross_until("Continue Offline", m, 6)? {
+            return Err(End::Failed("no offline notice".into()));
+        }
+        self.sleep(2.0)?;
+        let m = self.w.mark();
+        let pressed = Instant::now();
+        self.press("cross", 300);
+        if !self.wait_in_game(m, "Crescent Moon Grass", 180.0)? {
+            return Err(End::Failed("not in the game after the load".into()));
+        }
+        let load = pressed.elapsed().as_secs_f64();
+        self.step("in the game: the route's start");
+        if self.w.found(start, 0) {
+            return Err(End::Failed("the route started before the game was loaded".into()));
+        }
+        let m = self.w.mark();
+        SKIP_FIRST_WAIT.store(true, Relaxed);
+        let started = self.wait_for(start, m, 300.0);
+        SKIP_FIRST_WAIT.store(false, Relaxed);
+        if !started? {
+            return Err(End::Failed("the route did not start".into()));
+        }
+        Ok((load, m))
+    }
+
+    /// The benchmark's route (`bench_script`): each `dsport-bench:` marker's log time cuts the
+    /// recording (`crate::bench`) into loads and segments; the report at the end (as
+    /// Monumental's).
+    fn bench(&mut self) -> Result<(), End> {
+        let mut marks = crate::bench::Marks::default();
+        let (save_load, from) = self.into_game("dsport-bench: start")?;
+        marks.loads.push(("the save (Continue to in game)".into(), save_load));
+        crate::bench::start();
+        self.step("the route");
+        let mut at = from;
+        let mut load: Option<(String, f64)> = None;
+        let mut open: Option<(String, u64)> = None;
+        let mut last = Instant::now();
+        loop {
+            self.sleep(0.25)?;
+            let end = self.w.mark();
+            let new: Vec<(f64, String)> = self
+                .w
+                .since(at)
+                .filter_map(|l| {
+                    let rest = &l[l.find("dsport-bench: ")? + "dsport-bench: ".len()..];
+                    let ms = l.strip_prefix('[')?.split(']').next()?.trim().parse().ok()?;
+                    Some((ms, rest.trim_end_matches('"').to_string()))
+                })
+                .collect();
+            at = end;
+            if !new.is_empty() {
+                last = Instant::now();
+            }
+            for (ms, what) in new {
+                let us = crate::bench::log_ms_to_us(ms);
+                if let Some(tag) = what.strip_prefix("load ") {
+                    load = Some((tag.to_string(), ms));
+                } else if let Some(tag) = what.strip_prefix("loaded ") {
+                    if let Some((_, from)) = load.take() {
+                        marks.loads.push((format!("level {tag}"), (ms - from) / 1000.0));
+                    }
+                } else if let Some(name) = what.strip_prefix("begin ") {
+                    open = Some((name.to_string(), us));
+                } else if what == "end" {
+                    if let Some((name, from)) = open.take() {
+                        marks.segments.push((name, from, us));
+                    }
+                    self.done_steps = (self.done_steps + 1).min(self.total);
+                    self.write_progress();
+                } else if what == "done" {
+                    let dir = SETUP.get().map_or_else(|| crate::paths().user.join("benchmarks"), |s| s.player_user.join("benchmarks"));
+                    match crate::bench::report(&marks, &bench_header(), &dir) {
+                        Ok(p) => crate::info!("benchmark: report in {}", p.display()),
+                        Err(e) => crate::error!("benchmark: report not written: {e}"),
+                    }
+                    return Ok(());
+                }
+            }
+            // (A level's load takes up to a minute; no marker for ten is a stall.)
+            if last.elapsed() > Duration::from_secs(600) {
+                return Err(End::Failed("the benchmark's route stopped".into()));
+            }
+        }
+    }
+
     fn tour(&mut self) -> Result<(), End> {
         self.title()?;
         self.step("the main menu: the save continued");
@@ -1374,6 +1488,121 @@ impl LevelOpts {
         }
         o
     }
+}
+
+/// The benchmark's route (Monumental's, GPL v3: github.com/v-maxson/Monumental):
+/// `DS_BENCH_LEVELS` (default Boletaria 1-1, the Nexus and every other world's first level),
+/// `DS_BENCH_VIEWS` screenshot views a level (default 3) held `DS_BENCH_DWELL` seconds each
+/// (default 8).
+fn bench_script(game: &dsconfig::zar::Source) -> Result<(String, u32), String> {
+    let src = "misc/automation/demonssoulsscreenshots.txt";
+    let shots = game.read(src).map_err(|e| format!("{src}: {e}")).map(|b| String::from_utf8_lossy(&b).into_owned())?;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let levels: Vec<(u32, u32)> = env("DS_BENCH_LEVELS").unwrap_or_else(|| "1-1,0-1,2-1,3-1,4-1,5-1".into()).split([',', ';']).filter_map(|l| level_of(l.trim())).collect();
+    let views = env("DS_BENCH_VIEWS").and_then(|v| v.parse().ok()).unwrap_or(3usize);
+    let dwell = env("DS_BENCH_DWELL").and_then(|v| v.parse().ok()).unwrap_or(8.0f64).clamp(1.0, 60.0);
+    Ok(bench_lines(&screenshot_views(&shots), &levels, views, dwell))
+}
+
+/// The screenshot positions of `misc/automation/demonssoulsscreenshots.txt`: (level, camera
+/// words) in the file's order.
+fn screenshot_views(text: &str) -> Vec<((u32, u32), Vec<(String, f64)>)> {
+    let mut locs = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let Some(rest) = l.strip_prefix("*callmacro doArea") else { continue };
+        let rest = rest.trim_start_matches("Stats").trim_start_matches("Internal");
+        let mut q = rest.split('"');
+        let (_, _area, _, _png) = (q.next(), q.next(), q.next(), q.next());
+        let Some(tail) = q.next() else { continue };
+        let mut words = tail.split_whitespace();
+        let (Some(w), Some(lv)) = (words.next().and_then(|v| v.parse().ok()), words.next().and_then(|v| v.parse().ok())) else { continue };
+        let cam: Vec<(String, f64)> = words.filter_map(|kv| kv.split_once('=')).filter_map(|(k, v)| Some((k.to_string(), v.parse::<f64>().ok()?))).collect();
+        if cam.len() == 6 {
+            locs.push(((w, lv), cam));
+        }
+    }
+    locs
+}
+
+/// The benchmark's automation script and its number of parts, the same route as Monumental
+/// 0.2.0's so that the two compare. Markers (`dsport-bench: ...`): `load <level>` / `loaded
+/// <level>` around each level's load, `begin <name>` / `end` around each measured segment (a walk
+/// with a fight, then the screenshot views held still), `done`.
+fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)], views: usize, dwell: f64) -> (String, u32) {
+    let mark = |m: &str| format!("print \"dsport-bench: {m}\"");
+    let ctl = |c: &str| format!("print \"dsport-control: {c}\"");
+    let wait = |s: f64| format!("wait {s:.2}");
+    let fight = |out: &mut Vec<String>, n: u32| {
+        out.push(ctl("press r3 200ms"));
+        out.push(wait(0.5));
+        for _ in 0..n {
+            out.extend([ctl("press r1 200ms"), wait(0.8), ctl("stick l 0 -127 300"), wait(0.45)]);
+        }
+        out.push(ctl("press r3 200ms"));
+        out.push(wait(0.3));
+    };
+    let walk = |out: &mut Vec<String>, attacks: u32| {
+        out.extend([ctl("stick r 127 0 1500"), wait(2.0), ctl("stick l 0 -127 2000"), wait(2.5)]);
+        if attacks > 0 {
+            fight(out, attacks);
+        }
+        out.extend([ctl("stick r -127 0 1500"), wait(2.0)]);
+    };
+    let mut out: Vec<String> = [
+        "// The benchmark's route (written by the game's benchmark from misc/automation/demonssoulsscreenshots.txt)",
+        "wait 120.0",
+        "waitForLevelLoading",
+        "waitForResourceLoading",
+        "print \"dsport-bench: start\"",
+        "+cp11_characters_playerNoDead 1",
+        "+cp11_characters_playerNoDamage 1",
+        "+cp11_characters_playerNoHit 1",
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut parts = 0u32;
+    for lv in levels {
+        let tag = format!("{}-{}", lv.0, lv.1);
+        out.extend([
+            mark(&format!("load {tag}")),
+            format!("+cp11_loadLevel {} {}", lv.0, lv.1),
+            "wait 0.5".into(),
+            "waitForLevelLoading".into(),
+            "waitForResourceLoading".into(),
+            mark(&format!("loaded {tag}")),
+            // (The first seconds after a load stream the rest in: not measured.)
+            "wait 5.0".into(),
+            mark(&format!("begin {tag} walk")),
+        ]);
+        walk(&mut out, if *lv == (0, 1) { 0 } else { 4 });
+        out.push(mark("end"));
+        parts += 1;
+        let here: Vec<&Vec<(String, f64)>> = locs.iter().filter(|(l, _)| l == lv).map(|(_, c)| c).collect();
+        let picked: Vec<&&Vec<(String, f64)>> = if here.len() <= views { here.iter().collect() } else { (0..views).map(|i| &here[i * here.len() / views]).collect() };
+        for (i, cam) in picked.iter().enumerate() {
+            let words: Vec<String> = cam.iter().map(|(k, v)| format!("{k}={v:.2}")).collect();
+            out.extend([format!("+SetCameraPos {}", words.join(" ")), "wait 1.0".into(), "waitForResourceLoading".into(), "wait 1.0".into(), mark(&format!("begin {tag} view {}", i + 1)), format!("wait {dwell:.1}"), mark("end")]);
+            parts += 1;
+        }
+        if !picked.is_empty() {
+            out.extend(["+ToggleDebugCamera", "wait 0.5"].map(String::from));
+        }
+    }
+    out.push(mark("done"));
+    out.push(String::new());
+    (out.join("\n"), parts)
+}
+
+/// The benchmark report's first lines: when, the build, the GPU and driver.
+fn bench_header() -> String {
+    let mut h = format!("Regaliant {} (fork MeaChrome/Regaliant) benchmark, {} UTC", env!("REGALIANT_VERSION"), crate::utc_stamp());
+    if let Some(c) = crate::gpu::vk::try_ctx() {
+        // SAFETY: FFI.
+        let props = unsafe { c.instance.get_physical_device_properties(c.pdev) };
+        h.push_str(&format!("\nGPU: {} (driver {:#x})", c.device_name, props.driver_version));
+    }
+    h
 }
 
 /// "w-l" as (world, level).
