@@ -3101,6 +3101,15 @@ impl Exec {
                         let img = depth.as_ref().map_or(0, |t| ash::vk::Handle::as_raw(t.image) & 0xfffff);
                         let view = depth.as_ref().map_or(0, |t| ash::vk::Handle::as_raw(t.view) & 0xfffff);
                         let tag = format!("DRAW slice {}{} img {img:x} view {view:x}", s.slice, if z_write { " zw" } else { "" });
+                        // (Diagnosis: the first such draws' stage reads and resources, workers' and the CP's.)
+                        static LOGGED: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+                        if LOGGED[self.par_worker as usize].fetch_add(1, Ordering::Relaxed) < 12 {
+                            for (st, p) in std::iter::once(("vs", &vs)).chain(ps.as_ref().map(|p| ("ps", p))) {
+                                let reads: Vec<String> = p.reads.iter().map(|(a, n)| format!("{a:#x}+{n:#x}")).collect();
+                                let res: Vec<String> = p.resources.iter().map(|r| format!("{r:?}").chars().take(90).collect()).collect();
+                                crate::info!("image watch: {} draw slice {} {st} {:#x}: reads [{}]; words {}; resources [{}]", self.name, s.slice, p.addr, reads.join(", "), p.words.len(), res.join(" | "));
+                            }
+                        }
                         self.img_tag(&tag);
                         // (`DS_IMG_NOWORKER=1`, diagnosis: a parallel worker's chunk stops at a draw
                         // into the watched image; the graphics command processor records it.)
