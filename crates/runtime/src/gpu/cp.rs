@@ -6722,6 +6722,23 @@ impl Cp {
                             Instant::now()
                         });
                         self.sync_reads(&[(a, if opcode == op::DRAW_INDEX_INDIRECT { 20 } else { 16 })]);
+                        // (Diagnosis, `DS_IMG_WATCH`: arguments read while GPU work writing them is unfinished.)
+                        if super::exec::img_watch() != 0 {
+                            let n = if opcode == op::DRAW_INDEX_INDIRECT { 20 } else { 16 };
+                            let pend = super::exec::pending_writes(a, n);
+                            let done = super::exec::done_now();
+                            static ARGS_RACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                            static ARGS_ALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                            let all = ARGS_ALL.fetch_add(1, Ordering::Relaxed) + 1;
+                            if pend.is_some_and(|s| s > done) {
+                                let k = ARGS_RACE.fetch_add(1, Ordering::Relaxed) + 1;
+                                if k <= 300 || k.is_power_of_two() {
+                                    crate::info!("args race #{k} (of {all}): {} reads indirect args {a:#x} while batch {} writing them is unfinished (done {done}), f{}", self.name, pend.unwrap_or(0), crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1);
+                                }
+                            } else if all.is_power_of_two() {
+                                crate::info!("args reads: {all} so far, races {}", ARGS_RACE.load(Ordering::Relaxed));
+                            }
+                        }
                         idraw_part(0, laps);
                         let laps = laps.map(|_| Instant::now());
                         // The CP hands the base vertex and start instance to the
