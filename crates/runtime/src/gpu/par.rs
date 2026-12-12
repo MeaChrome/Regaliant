@@ -204,6 +204,8 @@ pub struct Run {
     recorded: Vec<AtomicBool>,
     /// The forwarding check's view of the entries as the run was planned (`DS_FWD_CHECK=1`).
     pub fwd_plan: Option<Arc<super::forward::PlanView>>,
+    /// The next batch number when the run was planned (diagnosis, shadow modes 8-10).
+    pub plan_seq: u64,
 }
 
 /// Run ids (`Run::id`; 0: none).
@@ -242,6 +244,7 @@ impl Run {
             held_keys: Arc::new(std::collections::HashMap::new()),
             recorded: (0..n).map(|_| AtomicBool::new(false)).collect(),
             fwd_plan: None,
+            plan_seq: 0,
         }
     }
 
@@ -656,6 +659,25 @@ fn take_chunks(w: &Worker, run: &Run, name: &str, k: usize, census: bool) {
             while t.elapsed() < std::time::Duration::from_micros(500) {
                 std::hint::spin_loop();
             }
+        }
+        // (8: until the batches before the plan were pushed and the next one too (the CP's batch
+        // open when it planned); 9: until those were submitted; 10: until they completed.)
+        let m = super::exec::draw::shadow_mode();
+        if k == 0 && (8..=10).contains(&m) && run.plan_seq != 0 {
+            let t = std::time::Instant::now();
+            let target = run.plan_seq; // the CP's batch open at planning gets this number or a later one
+            while t.elapsed() < std::time::Duration::from_millis(20) {
+                let ok = match m {
+                    8 => super::exec::next_seq() > target,
+                    9 => super::exec::submitted_seq() >= target,
+                    _ => super::exec::done_now() >= target,
+                };
+                if ok {
+                    break;
+                }
+                std::hint::spin_loop();
+            }
+            super::exec::draw::SHADOW_WAITS.fetch_add(t.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         lap(1, &mut t);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cp.run_chunk(from, to)));

@@ -5235,7 +5235,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(7);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(10);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }

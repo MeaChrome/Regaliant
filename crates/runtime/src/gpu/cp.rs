@@ -4000,6 +4000,7 @@ impl Cp {
         approved.sort_unstable();
         run.passed_waits = std::sync::Arc::from(approved);
         run.fwd_plan = super::forward::plan_view();
+        run.plan_seq = super::exec::next_seq();
         run.cp_writes = std::sync::Arc::from(cp_writes);
         if held_run {
             if let (Some(e), Some(w)) = (self.exec.as_ref(), self.past_wait.as_deref_mut()) {
