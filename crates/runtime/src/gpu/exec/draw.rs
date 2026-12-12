@@ -4076,7 +4076,7 @@ impl Exec {
         // SGPR data from the run's table by draw index.)
         // (Shadow mode 16, diagnosis: what a draw that would have been repeated recorded in full
         // against the draw before it: pipeline, SGPR words, buffers, images, viewport.)
-        if shadow_mode() == 16 {
+        if shadow_mode == 16 {
             let fnv = |h: u64, v: u64| (h ^ v).wrapping_mul(0x100000001b3);
             let mut sig = [0xcbf29ce484222325u64; 6];
             sig[0] = fnv(fnv(sig[0], ash::vk::Handle::as_raw(pipeline)), ash::vk::Handle::as_raw(layout));
