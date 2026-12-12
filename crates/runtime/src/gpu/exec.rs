@@ -1257,6 +1257,22 @@ fn pipe_lookup(map: &Mutex<Option<HashMap<u64, PipeEntry>>>, gfx: bool, key: u64
 /// Parallel workers' uploads wait for unfinished GPU work writing what they upload (diagnosis,
 /// the `upguard` control command; `DS_UPLOAD_GUARD=1` at boot).
 pub static UPLOAD_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Graphics workers' uploads (flip, start, end, unfinished writer batch or 0), `updump`.
+pub static UPLOAD_LOG: Mutex<Vec<(u64, u64, u64, u64)>> = Mutex::new(Vec::new());
+pub static UPLOAD_LOG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `updump`: the kept uploads, one line a flip.
+pub fn upload_dump() {
+    let g = std::mem::take(&mut *UPLOAD_LOG.lock());
+    let mut by: std::collections::BTreeMap<u64, Vec<String>> = std::collections::BTreeMap::new();
+    for (f, a, b, p) in g {
+        by.entry(f).or_default().push(format!("{a:x}-{b:x}{}", if p != 0 { "!" } else { "" }));
+    }
+    for (f, v) in by {
+        crate::info!("updump f{f}: {}", v.join(" "));
+    }
+}
+
 /// Uploads that waited (`UPLOAD_GUARD`).
 pub static UPLOAD_GUARDED: AtomicU64 = AtomicU64::new(0);
 
@@ -16292,6 +16308,15 @@ impl Exec {
         }
         if upload_hazard_on() {
             self.note_upload_hazard(a, b);
+        }
+        // (Diagnosis: graphics workers' uploads kept in memory with their flip, `updump`.)
+        if self.par_worker && !self.name.contains("acb") && UPLOAD_LOG_ON.load(Ordering::Relaxed) {
+            let f = crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1;
+            let pend = INFLIGHT.latest(&[(a, b - a)]).filter(|&s| s > done_seq()).unwrap_or(0);
+            let mut g = UPLOAD_LOG.lock();
+            if g.len() < 2_000_000 {
+                g.push((f, a, b, pend));
+            }
         }
         // (`upguard 1`, diagnosis: a parallel worker's upload of memory that unfinished GPU work
         // writes waits for that work first: the upload copies guest memory as the CPU holds it,

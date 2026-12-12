@@ -1103,6 +1103,14 @@ fn poll_control(path: &Path, offset: &mut u64) {
                 renderdoc::capture(n)
             }
             "rdlist" => renderdoc::list(),
+            "uplog" => {
+                gpu::exec::UPLOAD_LOG_ON.store(parts.next() != Some("0"), std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+            "updump" => {
+                gpu::exec::upload_dump();
+                Ok(())
+            }
             "upguard" => {
                 // `upguard <0|1>` (diagnosis): parallel workers' uploads wait for unfinished GPU
                 // work writing that memory (`gpu::exec::UPLOAD_GUARD`).
