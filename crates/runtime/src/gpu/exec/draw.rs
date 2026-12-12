@@ -3098,7 +3098,9 @@ impl Exec {
                 let depth = if z_test || s_test || clear_z || clear_s { Some(images::target(dsurf.as_ref().unwrap())?) } else { None };
                 if super::img_watch() != 0 && depth.is_some() {
                     if let Some(s) = dsurf.as_ref().filter(|s| s.base == super::img_watch()) {
-                        let tag = format!("DRAW slice {}{}", s.slice, if z_write { " zw" } else { "" });
+                        let img = depth.as_ref().map_or(0, |t| ash::vk::Handle::as_raw(t.image) & 0xfffff);
+                        let view = depth.as_ref().map_or(0, |t| ash::vk::Handle::as_raw(t.view) & 0xfffff);
+                        let tag = format!("DRAW slice {}{} img {img:x} view {view:x}", s.slice, if z_write { " zw" } else { "" });
                         self.img_tag(&tag);
                         // (`DS_IMG_NOWORKER=1`, diagnosis: a parallel worker's chunk stops at a draw
                         // into the watched image; the graphics command processor records it.)
