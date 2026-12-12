@@ -8140,7 +8140,7 @@ fn args_recheck_note(a: u64, w: [u32; 5], worker: bool) {
                 let due: Vec<_> = {
                     let mut q = ARGS_RECHECK.lock();
                     let mut v = Vec::new();
-                    while q.front().is_some_and(|e| now.duration_since(e.0) >= std::time::Duration::from_millis(3)) {
+                    while q.front().is_some_and(|e| now.duration_since(e.0) >= std::time::Duration::from_millis(40)) {
                         v.push(q.pop_front().unwrap());
                     }
                     v
@@ -8151,7 +8151,7 @@ fn args_recheck_note(a: u64, w: [u32; 5], worker: bool) {
                     if n != w {
                         changed += 1;
                         if changed <= 3000 {
-                            crate::info!("args recheck: f{f} {} {a:#x} read {w:?}, 3 ms later {n:?} ({changed} of {all})", if worker { "worker" } else { "main" });
+                            crate::info!("args recheck: f{f} {} {a:#x} read {w:?}, 40 ms later {n:?} ({changed} of {all})", if worker { "worker" } else { "main" });
                         }
                     }
                 }
