@@ -2218,6 +2218,8 @@ impl Exec {
         match shadow_mode() {
             13 if self.par_worker => return false,
             14 if !self.par_worker => return false,
+            // (15: held executors, those recording past a label wait or a run, repeat none.)
+            15 if self.held => return false,
             _ => {}
         }
         let Some(mut r) = self.repeat.take() else { return false };
@@ -5284,7 +5286,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(14);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(15);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }
