@@ -3100,7 +3100,16 @@ impl Exec {
                     if let Some(s) = dsurf.as_ref().filter(|s| s.base == super::img_watch()) {
                         let img = depth.as_ref().map_or(0, |t| ash::vk::Handle::as_raw(t.image) & 0xfffff);
                         let view = depth.as_ref().map_or(0, |t| ash::vk::Handle::as_raw(t.view) & 0xfffff);
-                        let tag = format!("DRAW slice {}{} img {img:x} view {view:x}", s.slice, if z_write { " zw" } else { "" });
+                        // (The words this executor takes at the per-view block's view matrix, hashed:
+                        // a worker's against the CP's for the same slice and flip.)
+                        let mut hsh: u64 = 0xcbf29ce484222325;
+                        for k in 0..16u64 {
+                            let a = 0x10088800d0 + 4 * k;
+                            let mem = unsafe { std::ptr::read_volatile(a as *const u32) };
+                            let w = super::super::forward::word_or(a, mem);
+                            hsh = (hsh ^ w as u64).wrapping_mul(0x100000001b3);
+                        }
+                        let tag = format!("DRAW slice {}{} img {img:x} view {view:x} m{:04x}", s.slice, if z_write { " zw" } else { "" }, hsh & 0xffff);
                         // (Diagnosis: the first such draws' stage reads and resources, workers' and the CP's.)
                         static LOGGED: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
                         if LOGGED[self.par_worker as usize].fetch_add(1, Ordering::Relaxed) < 12 {
