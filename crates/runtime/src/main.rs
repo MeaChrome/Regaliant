@@ -1104,6 +1104,23 @@ fn poll_control(path: &Path, offset: &mut u64) {
                 renderdoc::capture(n)
             }
             "rdlist" => renderdoc::list(),
+            "shadow" => {
+                // `shadow <0|1|2>` (diagnosis): what parallel workers do at draws into layered depth
+                // targets (`gpu::exec::draw::shadow_mode`): 0 nothing, 1 wait, 2 stop.
+                match parts.next().and_then(|v| v.parse::<u8>().ok()).filter(|v| *v <= 2) {
+                    Some(v) => {
+                        gpu::exec::draw::SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
+                        info!(
+                            "control: shadow mode {v} at flip {} (waits {}, stops {} so far)",
+                            gpu::FRAMES.load(std::sync::atomic::Ordering::Relaxed),
+                            gpu::exec::draw::SHADOW_WAITS.load(std::sync::atomic::Ordering::Relaxed),
+                            gpu::exec::draw::SHADOW_STOPS.load(std::sync::atomic::Ordering::Relaxed)
+                        );
+                        Ok(())
+                    }
+                    None => Err("usage: shadow <0|1|2>".into()),
+                }
+            }
             "decalwait" => {
                 // `decalwait off|on|sub` (A/B, `cullread::DECAL_WAIT`): the title's walks of the
                 // static sections' decal masks wait for the GPU's writes (`sub`: first for the

@@ -2741,7 +2741,10 @@ impl Exec {
         // and then: lit grass and leaves at 1-1's tunnel (2026-12-11: every flash frame had a
         // worker's draws into the near cascade; waiting for the copy, or the command processor
         // recording them, left none).
-        if self.par_worker && shadow_stop_on() && depth_surface(cp).is_some_and(|s| s.layers > 1) {
+        // (`shadow_mode`: 0 off, 1 such a draw waits for that copy instead, 2 it stops the chunk.)
+        let shadow_mode = shadow_mode();
+        let shadow_draw = self.par_worker && shadow_mode != 0 && depth_surface(cp).is_some_and(|s| s.layers > 1);
+        if shadow_draw && shadow_mode == 2 {
             let incomplete = super::super::forward::covered_incomplete(&vs.reads) || ps.as_ref().is_some_and(|p| super::super::forward::covered_incomplete(&p.reads));
             if incomplete {
                 SHADOW_STOPS.fetch_add(1, Ordering::Relaxed);
@@ -2751,7 +2754,10 @@ impl Exec {
         }
         // (`DS_IMG_WAIT=1`, diagnosis: a parallel worker's draw into the watched image takes none of
         // its shader reads as forwarded: it waits for the GPU work writing them.)
-        let img_wait = self.par_worker && super::img_watch() != 0 && std::env::var_os("DS_IMG_WAIT").is_some() && depth_surface(cp).is_some_and(|s| s.base == super::img_watch());
+        let img_wait = (shadow_draw && shadow_mode == 1) || (self.par_worker && super::img_watch() != 0 && img_wait_env() && depth_surface(cp).is_some_and(|s| s.base == super::img_watch()));
+        if img_wait && shadow_draw {
+            SHADOW_WAITS.fetch_add(1, Ordering::Relaxed);
+        }
         if img_wait {
             super::super::forward::no_cover(true);
             super::IMG_WAIT_TRACE.with(|c| c.set(true));
@@ -5158,10 +5164,29 @@ fn wait_diff(stage: u64, r0: &[(u64, u64)], w0: &[u32], r1: &[(u64, u64)], w1: &
     }
 }
 
-fn shadow_stop_on() -> bool {
+fn img_wait_env() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("DS_SHADOW_STOP").ok().as_deref() != Some("0"))
+    *V.get_or_init(|| std::env::var_os("DS_IMG_WAIT").is_some())
 }
 
+/// What a parallel worker does at a draw into a layered depth target (diagnosis, 2026-12-12):
+/// 0 nothing, 1 waits for its shader reads' GPU work (the copies it takes forwarded), 2 stops its
+/// chunk while such a copy is incomplete. `DS_SHADOW_MODE` at boot, the `shadow <0|1|2>` control
+/// command while running (A/B in one session).
+pub static SHADOW_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+pub fn shadow_mode() -> u8 {
+    let v = SHADOW_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if v != u8::MAX {
+        return v;
+    }
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(2);
+    SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
+    v
+}
+
+/// Workers' draws into layered depth targets that synced without forwarded words (`shadow_mode` 1).
+pub static SHADOW_WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Workers' chunks stopped at a layered depth draw (`shadow_stop_on`).
-pub(super) static SHADOW_STOPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SHADOW_STOPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
