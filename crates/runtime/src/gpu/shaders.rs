@@ -2289,7 +2289,7 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
     }
-    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_plain_program(code_hash) {
+    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_plain_wanted() && pre_ada_plain_program(code_hash) {
         spec.per_lane = false;
         spec.lane_votes = false;
     }
@@ -2327,6 +2327,13 @@ fn plain_modes() -> bool {
 /// program plain, maximal reconvergence, NaN preservation on the RTX 30 series) cost ~4.5% on
 /// the benchmark route.
 const PRE_ADA_PLAIN_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92];
+
+/// `DS_PRE_ADA_PLAIN=0` (diagnosis, boot): PRE_ADA_PLAIN_PROGRAMS per lane on those designs too,
+/// to study the flicker (`DS_EMU_CHECK`).
+fn pre_ada_plain_wanted() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*OFF.get_or_init(|| std::env::var("DS_PRE_ADA_PLAIN").ok().as_deref() == Some("0"))
+}
 
 /// Program hashes found in PRE_ADA_PLAIN_PROGRAMS.
 static PRE_ADA_PLAIN_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
