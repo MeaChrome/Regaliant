@@ -1254,6 +1254,12 @@ fn pipe_lookup(map: &Mutex<Option<HashMap<u64, PipeEntry>>>, gfx: bool, key: u64
     }
 }
 
+/// Parallel workers' uploads wait for unfinished GPU work writing what they upload (diagnosis,
+/// the `upguard` control command; `DS_UPLOAD_GUARD=1` at boot).
+pub static UPLOAD_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Uploads that waited (`UPLOAD_GUARD`).
+pub static UPLOAD_GUARDED: AtomicU64 = AtomicU64::new(0);
+
 /// `DS_UPLOAD_HAZARD=1` (diagnosis, `Exec::note_upload_hazard`).
 fn upload_hazard_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -16281,6 +16287,15 @@ impl Exec {
         }
         if upload_hazard_on() {
             self.note_upload_hazard(a, b);
+        }
+        // (`upguard 1`, diagnosis: a parallel worker's upload of memory that unfinished GPU work
+        // writes waits for that work first: the upload copies guest memory as the CPU holds it,
+        // and over the GPU's words not yet written back it would put back older ones.)
+        if self.par_worker && UPLOAD_GUARD.load(Ordering::Relaxed) {
+            if let Some(s) = INFLIGHT.latest(&[(a, b - a)]).filter(|&s| s > done_seq()) {
+                UPLOAD_GUARDED.fetch_add(1, Ordering::Relaxed);
+                wait_done_for(s, std::time::Duration::from_millis(100));
+            }
         }
         let _ = self.open_pre();
         let run = self.fe2_share();

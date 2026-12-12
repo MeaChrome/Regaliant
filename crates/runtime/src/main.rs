@@ -1103,6 +1103,14 @@ fn poll_control(path: &Path, offset: &mut u64) {
                 renderdoc::capture(n)
             }
             "rdlist" => renderdoc::list(),
+            "upguard" => {
+                // `upguard <0|1>` (diagnosis): parallel workers' uploads wait for unfinished GPU
+                // work writing that memory (`gpu::exec::UPLOAD_GUARD`).
+                let on = parts.next() == Some("1");
+                gpu::exec::UPLOAD_GUARD.store(on, std::sync::atomic::Ordering::Relaxed);
+                info!("control: upload guard {} at flip {} (waited {} so far)", on as u8, gpu::FRAMES.load(std::sync::atomic::Ordering::Relaxed), gpu::exec::UPLOAD_GUARDED.load(std::sync::atomic::Ordering::Relaxed));
+                Ok(())
+            }
             "shadow" => {
                 // `shadow <0|1|2>` (diagnosis): what parallel workers do at draws into layered depth
                 // targets (`gpu::exec::draw::shadow_mode`): 0 nothing, 1 wait, 2 stop.
