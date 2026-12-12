@@ -5237,6 +5237,26 @@ impl Drop for NoSnapGuard {
     }
 }
 
+/// Image watch (diagnosis): draws into the watched image per flip (mod 4096): [main full, main
+/// repeated, worker full, worker repeated] draws, then the same four's vertex invocations.
+pub(super) static REP_SUMS: [[AtomicU64; 8]; 4096] = [const { [const { AtomicU64::new(0) }; 8] }; 4096];
+
+pub(super) fn rep_note(worker: bool, repeat: bool, inv: u64) {
+    let f = (crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1) as usize & 4095;
+    let k = 2 * worker as usize + repeat as usize;
+    REP_SUMS[f][k].fetch_add(1, Ordering::Relaxed);
+    REP_SUMS[f][4 + k].fetch_add(inv, Ordering::Relaxed);
+}
+
+/// `repdump <first> <last>`: the flips' `REP_SUMS`, cleared after.
+pub fn rep_dump(a: u64, b: u64) {
+    for f in a..=b.min(a + 4000) {
+        let r = &REP_SUMS[f as usize & 4095];
+        let v: Vec<u64> = r.iter().map(|x| x.swap(0, Ordering::Relaxed)).collect();
+        crate::info!("repdump f{f}: draws M {} M-rep {} W {} W-rep {}; invocations M {} M-rep {} W {} W-rep {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+    }
+}
+
 /// [probes checked, changed].
 pub(super) static PROBES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 

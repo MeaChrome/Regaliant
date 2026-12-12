@@ -1109,6 +1109,18 @@ fn poll_control(path: &Path, offset: &mut u64) {
                 crate::info!("control: seam mode {v} at flip {}", crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed));
                 Ok(())
             }
+            "repdump" => {
+                // `repdump <first flip> <last flip>` (diagnosis, image watch).
+                let now = crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed);
+                let a = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(now.saturating_sub(3000));
+                let b = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(now);
+                gpu::exec::rep_dump(a, b);
+                Ok(())
+            }
+            "repmark" => {
+                info!("control: repmark at flip {}", crate::hle::libs::videoout::QUEUED_FLIP.load(std::sync::atomic::Ordering::Relaxed) + 1);
+                Ok(())
+            }
             "uplog" => {
                 gpu::exec::UPLOAD_LOG_ON.store(parts.next() != Some("0"), std::sync::atomic::Ordering::Relaxed);
                 Ok(())

@@ -2256,6 +2256,9 @@ impl Exec {
             }
             c.device.cmd_draw_indexed(cmd, count, instances, 0, base_vertex, first_instance);
         }
+        if super::img_watch() != 0 && self.rendering.as_ref().and_then(|r| r.depth.as_ref()).is_some_and(|t| t.key.base == super::img_watch()) {
+            super::rep_note(self.par_worker, true, count as u64 * instances as u64);
+        }
         REPEAT_DRAWS.fetch_add(1, Ordering::Relaxed);
         DRAWN.fetch_add(1, Ordering::Relaxed);
         self.repeat = Some(r);
@@ -3158,6 +3161,7 @@ impl Exec {
                             }
                         }
                         self.img_tag(&tag);
+                        super::rep_note(self.par_worker, false, a.count as u64 * a.instances.max(1) as u64);
                         // (`DS_IMG_PROBE=1`, diagnosis: the draw's buffers hashed as guest memory holds
                         // them now, once per batch and buffer; hashed again when the batch is submitted
                         // and when it completes: `PROBE` tags, `probe changed` lines.)
