@@ -5176,6 +5176,53 @@ fn note_copy_waits(own: bool, wait: u64) {
 /// `DS_IMG_WATCH=<guest address>` (diagnosis, 2026-12-11): one image's clears applied, draws into
 /// it and samplings of it, tagged on the batches that record them (`watch batch` lines, with the
 /// batch's number, its executor and whether a parallel worker or a held stretch recorded it).
+/// `DS_IMG_PROBE=1` (diagnosis, with the image watch): draws' buffers hashed at recording and again
+/// at submission (`probe_check`).
+pub(super) fn img_probe_on() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("DS_IMG_PROBE").ok().as_deref() == Some("1"))
+}
+
+/// FNV-1a over guest [base, base+len) in 8-byte words (the tail's bytes too).
+pub(super) fn probe_hash(base: u64, len: u64) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let n8 = len / 8;
+    for k in 0..n8 {
+        let w = unsafe { std::ptr::read_unaligned((base + 8 * k) as *const u64) };
+        h = (h ^ w).wrapping_mul(0x100000001b3);
+    }
+    for k in n8 * 8..len {
+        let b = unsafe { std::ptr::read_volatile((base + k) as *const u8) };
+        h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// The `PROBE` tags of a batch's watch tags hashed again (`when`: submitted, completed); changed
+/// ones logged.
+pub(super) fn probe_check(seq: u64, who: &str, tags: &[String], when: &str) {
+    for t in tags {
+        let Some(rest) = t.strip_prefix("PROBE ") else { continue };
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if f.len() < 4 {
+            continue;
+        }
+        let (Ok(b), Ok(n), Ok(h)) = (u64::from_str_radix(f[0], 16), u64::from_str_radix(f[1], 16), u64::from_str_radix(f[2], 16)) else { continue };
+        if !super::cp::guest_readable(b, n) {
+            continue;
+        }
+        let now = probe_hash(b, n);
+        PROBES[0].fetch_add(1, Ordering::Relaxed);
+        if now != h {
+            PROBES[1].fetch_add(1, Ordering::Relaxed);
+            crate::info!("probe changed {when}: batch #{seq} [{who}] {b:#x}+{n:#x} {} ({} {})", f[3..].join(" "), PROBES[1].load(Ordering::Relaxed), PROBES[0].load(Ordering::Relaxed));
+        }
+    }
+}
+
+/// [probes checked, changed].
+pub(super) static PROBES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
 pub(super) fn img_watch() -> u64 {
     static V: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *V.get_or_init(|| {
@@ -14944,7 +14991,11 @@ impl Exec {
             Some(SubmitSpec { xpre, pre, cmd, lists, wait: copy_wait, on_c, pre_on_c, xwait: 0, cpu_wait, name })
         });
         if !self.watch_tags.is_empty() {
-            crate::info!("watch batch #{seq} [{}]: {}", self.name, std::mem::take(&mut self.watch_tags).join("; "));
+            let tags = std::mem::take(&mut self.watch_tags);
+            if img_probe_on() {
+                probe_check(seq, &self.name, &tags, "at submission");
+            }
+            crate::info!("watch batch #{seq} [{}]: {}", self.name, tags.join("; "));
         }
         let cpu = self.span_cpu();
         super::timeline::end(&self.name, self.begun_mark.take(), || format!("batch #{seq}, {commands} commands ({why}{cpu})"));
@@ -20299,6 +20350,9 @@ impl Exec {
                 Some(SubmitSpec { xpre: None, pre, cmd, lists, wait: copy_wait, on_c, pre_on_c, xwait: 0, cpu_wait, name })
             });
             if !b.watch_tags.is_empty() {
+                if img_probe_on() {
+                    probe_check(seq, &self.name, &b.watch_tags, "at submission");
+                }
                 crate::info!("watch batch #{seq} [{}] (closed): {}", self.name, b.watch_tags.join("; "));
             }
             if cpu_wait > 0 {

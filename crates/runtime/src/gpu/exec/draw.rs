@@ -3145,6 +3145,38 @@ impl Exec {
                             }
                         }
                         self.img_tag(&tag);
+                        // (`DS_IMG_PROBE=1`, diagnosis: the draw's buffers hashed as guest memory holds
+                        // them now, once per batch and buffer; hashed again when the batch is submitted
+                        // and when it completes: `PROBE` tags, `probe changed` lines.)
+                        if super::img_probe_on() {
+                            thread_local! { static SEEN: std::cell::RefCell<(u64, Vec<u64>)> = const { std::cell::RefCell::new((u64::MAX, Vec::new())) }; }
+                            for p in std::iter::once(&vs).chain(ps.as_ref()) {
+                                for r in &p.resources {
+                                    if let shaders::Resolved::Buffer(v) = r {
+                                        let len = (v.stride.max(1) as u64 * v.num_records as u64).min(1 << 20);
+                                        if len == 0 || !super::super::cp::guest_readable(v.base, len) {
+                                            continue;
+                                        }
+                                        let fresh = SEEN.with(|c| {
+                                            let mut c = c.borrow_mut();
+                                            if c.0 != self.batch_count {
+                                                *c = (self.batch_count, Vec::new());
+                                            }
+                                            if c.1.contains(&v.base) {
+                                                false
+                                            } else {
+                                                c.1.push(v.base);
+                                                true
+                                            }
+                                        });
+                                        if fresh {
+                                            let h = super::probe_hash(v.base, len);
+                                            self.img_tag(&format!("PROBE {:x} {:x} {:x} s{}", v.base, len, h, s.slice));
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // (`DS_IMG_NOWORKER=1`, diagnosis: a parallel worker's chunk stops at a draw
                         // into the watched image; the graphics command processor records it.)
                         if self.par_worker && std::env::var_os("DS_IMG_NOWORKER").is_some() {
