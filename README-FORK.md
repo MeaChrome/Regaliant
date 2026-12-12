@@ -24,7 +24,7 @@ official release.
 
    ![Tower flicker in 0.1.10 on an RTX 30 series card (watch the edges while the camera moves)](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-flicker-0.1.10.gif)
 
-   ![The tutorial tower with the fix](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-fixed.jpg)
+   ![The tutorial tower with the fix, same camera movement](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-fixed.gif)
 
 3. **One-frame shadow flashes are fixed.** In the tunnel at the start of 1-1 and in the boss room,
    grass, leaves and ivy flashed lit for a single frame several times a minute because their
