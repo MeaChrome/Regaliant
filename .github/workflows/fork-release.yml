@@ -55,5 +55,7 @@ jobs:
         run: |
           name="Regaliant-${TAG}"
           { cat README-FORK.md; echo; echo '---'; echo; cat out/sha256.txt; } > out/notes.md
-          gh release create "$TAG" "out/$name.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Regaliant 0.1.10 (Fork: Fixes für pinke Nebel und Turm-Flimmern)" --notes-file out/notes.md
+          pre=""
+          case "$TAG" in *rc*) pre="--prerelease" ;; esac
+          gh release create "$TAG" "out/$name.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" $pre \
+            --title "Regaliant ${TAG#v} (fork)" --notes-file out/notes.md

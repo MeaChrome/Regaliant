@@ -1,46 +1,60 @@
-# Regaliant 0.1.10 – Fork-Build mit zwei Grafik-Fixes (fork.2)
+# Regaliant 0.1.11-fork.rc1: fork build with three graphics fixes
 
-Inoffizieller Build von [Regaliant](https://github.com/SulphurS16/Regaliant) 0.1.10 aus dem Fork
-[MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). Er stammt **nicht** vom
-Regaliant-Autor. Fehler in diesem Build bitte im Fork melden, nicht beim Original.
+An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.1.10 from the fork
+[MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). It does **not** come from the
+Regaliant author. Please report problems with this build in the fork, not upstream.
 
-## Was ist anders als im offiziellen 0.1.10
+This is a release candidate: it works well in our tests, but it has seen less play time than an
+official release.
 
-1. **Pinke Nebel und regenbogenfarbene Flächen behoben.** Der Port hat in manche
-   blockkomprimierten Texturen (Reflexions-Probes) uralte Daten aus wiederverwendetem
-   Grafikspeicher kopiert. Zu sehen war das als pinker Nebel und bunt rauschende beleuchtete
-   Flächen, z. B. am Kessel, an den bunten Fenstern und im Bossraum von 1-1. Die Prüfung, ob die
-   Daten noch zur Textur gehören, stammt aus
-   [Monumental](https://github.com/v-maxson/Monumental) (Commit `cbcbc1a`, GPL v3), das denselben
-   Fehler unabhängig gefunden hat.
-2. **Flimmern am Turm im Tutorial behoben (NVIDIA RTX 30 und älter).** Diese Karten bekommen jetzt
-   die vorsichtigere Shader-Übersetzung, die das Original bisher nur Karten ab der RTX 50, AMD und
-   Intel gab. RTX 40 und RTX 50 sind davon nicht betroffen.
+## What is different from the official 0.1.10
 
-Sonst ist alles wie im offiziellen 0.1.10.
+1. **Pink fog and rainbow-coloured surfaces are fixed.** The port copied stale data from reused
+   video memory into some block-compressed textures (reflection probes). It showed as pink fog and
+   noisy rainbow-coloured lit surfaces, for example at the cauldron, at the stained-glass windows
+   and in the boss room of 1-1. The check whether the data still belongs to the texture comes from
+   [Monumental](https://github.com/v-maxson/Monumental) (commit `cbcbc1a`, GPL v3), which found the
+   same bug independently.
+
+   ![Pink fog in 0.1.10](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/pink-fog-0.1.10.jpg)
+
+2. **The flickering tower in the tutorial is fixed (NVIDIA RTX 30 series and older).** These cards
+   now get the more careful shader translation that upstream gave only to RTX 50, AMD and Intel
+   cards. RTX 40 and RTX 50 cards are not affected.
+
+   ![The tutorial tower with the fix (RTX 30 series)](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/tower-fixed.jpg)
+
+3. **One-frame shadow flashes are fixed.** In the tunnel at the start of 1-1 and in the boss room,
+   grass, leaves and ivy flashed lit for a single frame several times a minute because their
+   shadows were missing. The cause is an optimization that recorded GPU commands past a parallel
+   section before its other parts were done (`past_runs`). It is now off by default. In our tests
+   the flashes went from 15-29 per 40 seconds to none, and the frame rate was the same or slightly
+   higher (55.5 fps against 55.1 fps). `DS_PAST_RUNS=1` turns the old behaviour back on.
+
+   ![Shadow flash in 0.1.10: a normal frame and the next one](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/shadow-flash-0.1.10.jpg)
+
+Everything else is as in the official 0.1.10.
 
 ## Installation
 
-1. Das offizielle **Regaliant 0.1.10** muss installiert sein und laufen
-   ([Releases](https://github.com/SulphurS16/Regaliant/releases)).
-   Dieser Build enthält nur die zwei Programme, nicht den Ordner `upscalers`.
-2. Im Regaliant-Ordner `regaliant.exe` und `regaliant-launcher.exe` sichern, z. B. umbenennen.
-3. Die beiden Dateien aus diesem Zip in den Regaliant-Ordner kopieren und ersetzen.
-4. Mit einer **RTX 30 oder älter** bereitet der Launcher die Shader beim ersten Start einmal neu
-   vor, weil sich die Übersetzung geändert hat.
+1. The official **Regaliant 0.1.10** must be installed and working
+   ([releases](https://github.com/SulphurS16/Regaliant/releases)).
+   This build only contains the two programs, not the `upscalers` folder.
+2. In the Regaliant folder, back up `regaliant.exe` and `regaliant-launcher.exe`, for example by
+   renaming them.
+3. Copy the two files from this zip into the Regaliant folder and replace the old ones.
+4. With an **RTX 30 series card or older**, the launcher prepares the shaders again once at the
+   first start, because their translation changed.
 
-Zurück zum Original: die gesicherten Dateien wieder zurückkopieren.
+To go back to the original, copy the backed-up files back.
 
-## Gut zu wissen
+## Good to know
 
-- Dieser Build ist ohne die profilgeführte Optimierung (PGO) des offiziellen Builds gebaut und
-  kann daher ein paar Prozent langsamer sein.
-- Bietet der Launcher ein Update auf eine neuere offizielle Version an, ersetzt das diesen Build.
-- **Noch offen:** ein seltenes Aufblitzen für ein Bild im Tunnel am Anfang von 1-1 und im Bossraum
-  (fehlende Schatten, kurz schwarzes Gras). Es kommt von der parallelen Befehlsaufzeichnung.
-  Wer es loswerden will, startet den Launcher mit `set DS_FORWARD_COPIES=0` (kostet spürbar fps).
+- This build is made without the profile-guided optimization (PGO) of the official build and may
+  be a few percent slower.
+- If the launcher offers an update to a newer official version, that update replaces this build.
 
-## Quelltext und Lizenz
+## Source code and licence
 
-Regaliant steht unter der GNU GPL Version 3 (`LICENSE`). Der Quelltext dieses Builds liegt im
-Fork unter dem gleichnamigen Tag. Das Zip enthält keine Dateien des Spiels.
+Regaliant is licensed under the GNU GPL version 3 (`LICENSE`). The source code of this build is in
+the fork under the tag of the same name. The zip contains no game files.

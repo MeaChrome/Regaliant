@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.11-fork.rc1 (MeaChrome fork)
+
+Based on Regaliant 0.1.10. Fixes from the fork:
+
+- Pink fog and rainbow-coloured noise on lit surfaces are fixed: block-compressed textures
+  (reflection probes) no longer receive block copies from stale views of reused video memory.
+  The guest-memory check for block views comes from Monumental (commit `cbcbc1a`).
+- The flickering tower in the tutorial is fixed on NVIDIA RTX 30 series cards and older: they now
+  get the portable shader translation modes.
+- One-frame shadow flashes in 1-1 (grass, leaves and ivy lit for a frame in the tunnel and the
+  boss room) are fixed: recording past parallel runs (`tune past_runs`) is off by default. In-run
+  A/B at the tunnel arch: 15-29 flashes per 40 s with it on, none with it off, at 55.1 against
+  55.5 fps.
+
 ## 0.1.10
 
 - The US release (PPSA01342, version 1.07) is supported.
