@@ -5257,6 +5257,57 @@ pub fn rep_dump(a: u64, b: u64) {
     }
 }
 
+/// `DS_IMG_PROBE=1`: the buffers hashed at recording hashed again 5, 15 and 40 ms later by a
+/// thread of their own; changes logged with the flip recorded.
+pub(super) fn probe_later(base: u64, len: u64, h: u64, worker: bool) {
+    static Q: parking_lot::Mutex<std::collections::VecDeque<(std::time::Instant, u64, u64, u64, bool, u64, u8)>> = parking_lot::Mutex::new(std::collections::VecDeque::new());
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("probe-later".into()).spawn(|| {
+            let (mut all, mut changed) = (0u64, 0u64);
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                let now = std::time::Instant::now();
+                let due: Vec<_> = {
+                    let mut q = Q.lock();
+                    let mut v = Vec::new();
+                    let mut keep = std::collections::VecDeque::new();
+                    while let Some(e) = q.pop_front() {
+                        let wait = [5u64, 15, 40][e.6 as usize];
+                        if now.duration_since(e.0) >= std::time::Duration::from_millis(wait) {
+                            v.push(e);
+                        } else {
+                            keep.push_back(e);
+                        }
+                    }
+                    *q = keep;
+                    v
+                };
+                for (t, b, n, h, worker, f, stage) in due {
+                    if !super::cp::guest_readable(b, n) {
+                        continue;
+                    }
+                    all += 1;
+                    let h2 = probe_hash(b, n);
+                    if h2 != h {
+                        changed += 1;
+                        if changed <= 5000 {
+                            crate::info!("probe later: f{f} {} {b:#x}+{n:#x} changed within {} ms ({changed} of {all})", if worker { "worker" } else { "main" }, [5, 15, 40][stage as usize]);
+                        }
+                    } else if stage < 2 {
+                        Q.lock().push_back((t, b, n, h, worker, f, stage + 1));
+                    }
+                }
+            }
+        });
+    });
+    let f = crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1;
+    let mut q = Q.lock();
+    if q.len() < 100_000 {
+        q.push_back((std::time::Instant::now(), base, len, h, worker, f, 0));
+    }
+}
+
 /// [probes checked, changed].
 pub(super) static PROBES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 

@@ -3207,6 +3207,7 @@ impl Exec {
                                         if fresh {
                                             let h = super::probe_hash(v.base, len);
                                             self.img_tag(&format!("PROBE {:x} {:x} {:x} s{}", v.base, len, h, s.slice));
+                                            super::probe_later(v.base, len, h, self.par_worker);
                                         }
                                     }
                                 }
