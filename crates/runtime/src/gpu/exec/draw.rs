@@ -298,6 +298,15 @@ pub(super) fn delta_line() -> String {
     )
 }
 
+thread_local! {
+    /// Shadow mode 16: the draw being recorded would have been repeated; the last full draw's
+    /// signature.
+    static REP_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REP_SIG: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
+}
+static REP_CHECKED: AtomicU64 = AtomicU64::new(0);
+static REP_DIFFER: AtomicU64 = AtomicU64::new(0);
+
 /// An indexed indirect draw whose arguments the CPU read, drawn in
 /// `cpu_args_base` mode with its indices in a home, that the next can
 /// repeat (`draw_repeat_cpu`): the batch and `cmd_uses` right after it was
@@ -2220,6 +2229,7 @@ impl Exec {
             14 if !self.par_worker => return false,
             // (15: held executors, those recording past a label wait or a run, repeat none.)
             15 if self.held => return false,
+            16 => {}
             _ => {}
         }
         let Some(mut r) = self.repeat.take() else { return false };
@@ -2239,6 +2249,11 @@ impl Exec {
             }
             self.repeat = Some(r);
             return true;
+        }
+        // (Shadow mode 16: recorded in full instead, checked against the draw before.)
+        if shadow_mode() == 16 {
+            REP_CHECK.with(|c| c.set(true));
+            return false;
         }
         let bytes = count as u64 * index.1 as u64;
         let laps = (!self.compute_cp && super::super::tune::cp_classes()).then(std::time::Instant::now);
@@ -4059,6 +4074,43 @@ impl Exec {
         let no_writes = bounds.iter().all(|b| b.writes.is_empty());
         // (Not after a batched draw: its pipeline's vertex stage reads its
         // SGPR data from the run's table by draw index.)
+        // (Shadow mode 16, diagnosis: what a draw that would have been repeated recorded in full
+        // against the draw before it: pipeline, SGPR words, buffers, images, viewport.)
+        if shadow_mode() == 16 {
+            let fnv = |h: u64, v: u64| (h ^ v).wrapping_mul(0x100000001b3);
+            let mut sig = [0xcbf29ce484222325u64; 6];
+            sig[0] = fnv(fnv(sig[0], ash::vk::Handle::as_raw(pipeline)), ash::vk::Handle::as_raw(layout));
+            for &w in &vs.words {
+                sig[1] = fnv(sig[1], w as u64);
+            }
+            if let Some(p) = &ps {
+                for &w in &p.words {
+                    sig[2] = fnv(sig[2], w as u64);
+                }
+            }
+            for b in bounds.iter() {
+                for (k, bi) in &b.bufs {
+                    sig[3] = fnv(fnv(fnv(fnv(sig[3], *k as u64), ash::vk::Handle::as_raw(bi.buffer)), bi.offset), bi.range);
+                }
+                for (k, _, ii) in &b.imgs {
+                    sig[4] = fnv(fnv(fnv(sig[4], *k as u64), ash::vk::Handle::as_raw(ii.image_view)), ii.image_layout.as_raw() as u64);
+                }
+            }
+            sig[5] = fnv(fnv(fnv(sig[5], vp.x.to_bits() as u64), vp.width.to_bits() as u64), vp.height.to_bits() as u64);
+            let (want, last) = (REP_CHECK.with(|c| c.replace(false)), REP_SIG.with(|c| c.replace(sig)));
+            if want {
+                let names = ["pipeline", "vs words", "ps words", "buffers", "images", "viewport"];
+                let diff: Vec<&str> = (0..6).filter(|&k| last[k] != sig[k]).map(|k| names[k]).collect();
+                let n = REP_CHECKED.fetch_add(1, Ordering::Relaxed) + 1;
+                if !diff.is_empty() {
+                    let m = REP_DIFFER.fetch_add(1, Ordering::Relaxed) + 1;
+                    if m <= 400 || m.is_power_of_two() {
+                        let into = self.rendering.as_ref().and_then(|r| r.depth.as_ref()).map_or(0, |t| t.key.base);
+                        crate::info!("repeat check: f{} [{}] vs {:#x} ps {ps_addr:#x} depth {into:#x}: differs in {} ({m} of {n})", crate::hle::libs::videoout::QUEUED_FLIP.load(Ordering::Relaxed) + 1, self.name, vs.addr, diff.join(", "));
+                    }
+                }
+            }
+        }
         let repeat = match (&index_home, a.index) {
             _ if batched || redone => None,
             (Some(ih), Some((_, size))) if a.base_inst.is_some() && untimed && no_writes && self.recording && super::super::tune::draw_repeat() && !sync_mode() => {
@@ -5286,7 +5338,7 @@ pub fn shadow_mode() -> u8 {
     if v != u8::MAX {
         return v;
     }
-    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(15);
+    let v = std::env::var("DS_SHADOW_MODE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(16);
     SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
     v
 }
