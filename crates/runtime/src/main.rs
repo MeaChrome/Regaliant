@@ -52,6 +52,7 @@ mod textbox;
 mod uistate;
 mod vrr;
 mod tls;
+mod bench;
 mod prepplay;
 mod quit;
 
@@ -107,7 +108,7 @@ pub struct Config {
     pub safe_mode: bool,
     /// `--dispatch-bench` (`gpu::dispbench`).
     pub dispatch_bench: bool,
-    /// `--prepare-play <newgame|tour>`: the shader preparation's self-play (`prepplay`).
+    /// `--prepare-play <newgame|tour|bench>`: the shader preparation's self-play, or the benchmark (`prepplay`).
     pub prepare_play: Option<prepplay::Stage>,
     /// `--prepare-threads <n>`: the self-play's background compute preparation's threads (0: half
     /// the logical CPUs).
@@ -462,7 +463,7 @@ fn parse_args() -> Config {
             "--prepare-play" => {
                 let s = args.next().unwrap_or_default();
                 prepare_play = Some(prepplay::Stage::parse(&s).unwrap_or_else(|| {
-                    eprintln!("--prepare-play needs a stage (newgame or tour), not '{s}'");
+                    eprintln!("--prepare-play needs a stage (newgame, tour or bench), not '{s}'");
                     std::process::exit(2);
                 }));
             }
@@ -542,7 +543,7 @@ fn parse_args() -> Config {
         debug,
         // The launcher's translation check and shader preparation (and the compile bench) run
         // no game: no window (each showed an empty one until 2026-11-14) and no message boxes.
-        headless: headless || translation_fingerprint || precompile_all.is_some() || compile_bench.is_some() || prepare_play.is_some() || pb_check.is_some() || native_prepare,
+        headless: headless || translation_fingerprint || precompile_all.is_some() || compile_bench.is_some() || prepare_play.is_some_and(|s| s != prepplay::Stage::Bench) || pb_check.is_some() || native_prepare,
         control,
         cache,
         pipeline_test,
@@ -2876,7 +2877,9 @@ fn main() {
     // The preparation's runs keep the PC from sleeping while they last.
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        if args.iter().any(|a| matches!(a.as_str(), "--headless" | "--prepare-play" | "--precompile-all" | "--pb-check" | "--translation-fingerprint" | "--compile-bench" | "--native-prepare")) {
+        // (The benchmark, `--prepare-play bench`, is a game in a window as the player plays it.)
+        let bench = args.windows(2).any(|w| w[0] == "--prepare-play" && w[1] == "bench");
+        if !bench && args.iter().any(|a| matches!(a.as_str(), "--headless" | "--prepare-play" | "--precompile-all" | "--pb-check" | "--translation-fingerprint" | "--compile-bench" | "--native-prepare")) {
             HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
             unsafe {
                 use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX};
@@ -2884,7 +2887,7 @@ fn main() {
             }
         }
         // (The helper processes load no Streamline: `upscale::HELPER`.)
-        if args.iter().any(|a| matches!(a.as_str(), "--prepare-play" | "--precompile-all" | "--pb-check" | "--translation-fingerprint" | "--compile-bench" | "--native-prepare")) {
+        if !bench && args.iter().any(|a| matches!(a.as_str(), "--prepare-play" | "--precompile-all" | "--pb-check" | "--translation-fingerprint" | "--compile-bench" | "--native-prepare")) {
             gpu::upscale::HELPER.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if args.iter().any(|a| matches!(a.as_str(), "--prepare-play" | "--precompile-all")) {
