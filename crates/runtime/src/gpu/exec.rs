@@ -5220,6 +5220,23 @@ pub(super) fn probe_check(seq: u64, who: &str, tags: &[String], when: &str) {
     }
 }
 
+/// Shadow modes 11/12's refusals: [snapshots, batch-start copies].
+pub static NO_SNAP_REFUSED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Shadow modes 11/12: `NO_SNAP` for the rest of a draw.
+pub(super) struct NoSnapGuard;
+impl NoSnapGuard {
+    pub(super) fn new(level: u8) -> Self {
+        NO_SNAP.with(|c| c.set(level));
+        NoSnapGuard
+    }
+}
+impl Drop for NoSnapGuard {
+    fn drop(&mut self) {
+        NO_SNAP.with(|c| c.set(0));
+    }
+}
+
 /// [probes checked, changed].
 pub(super) static PROBES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
@@ -5237,6 +5254,9 @@ pub(super) fn img_watch() -> u64 {
 thread_local! {
     /// A worker's draw into the watched image syncs its reads (`DS_IMG_WAIT`): its waits traced.
     pub(super) static IMG_WAIT_TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Shadow modes 11/12 (diagnosis): a worker's layered depth draw binds no CPU snapshot (11)
+    /// and no batch-start copy either (12).
+    pub(super) static NO_SNAP: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 /// [graphics batches submitted out of order, the last submitted].
@@ -17003,6 +17023,10 @@ impl Exec {
     }
 
     pub(super) fn pre_copy(&mut self, base: u64, size: u64) -> Option<(vk::Buffer, u64, u64)> {
+        if NO_SNAP.with(|c| c.get()) >= 2 {
+            NO_SNAP_REFUSED[1].fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
         let mut clk = PreClock::start();
         // Over `pre_max`: read in place.
         let shares = self.shares_pre && !self.batch_c;
@@ -19254,6 +19278,10 @@ impl Exec {
     }
 
     fn snapshot_how(&mut self, base: u64, size: u64, limit: u64, reuse: bool, cpu_data: bool, forwarded: bool) -> Option<(vk::Buffer, u64, u64)> {
+        if !cpu_data && NO_SNAP.with(|c| c.get()) != 0 {
+            NO_SNAP_REFUSED[0].fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
         // Held batches copy at their start instead: on the GPU, after the
         // work they follow (whose writes a copy taken now would miss). Data
         // only the CPU writes (`cpu_data`: the immediate-mode quads' vertices,

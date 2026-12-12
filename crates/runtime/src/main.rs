@@ -1128,14 +1128,16 @@ fn poll_control(path: &Path, offset: &mut u64) {
             "shadow" => {
                 // `shadow <0|1|2>` (diagnosis): what parallel workers do at draws into layered depth
                 // targets (`gpu::exec::draw::shadow_mode`): 0 nothing, 1 wait, 2 stop.
-                match parts.next().and_then(|v| v.parse::<u8>().ok()).filter(|v| *v <= 10) {
+                match parts.next().and_then(|v| v.parse::<u8>().ok()).filter(|v| *v <= 12) {
                     Some(v) => {
                         gpu::exec::draw::SHADOW_MODE.store(v, std::sync::atomic::Ordering::Relaxed);
                         info!(
-                            "control: shadow mode {v} at flip {} (waits {}, stops {} so far)",
+                            "control: shadow mode {v} at flip {} (waits {}, stops {} so far; snapshots refused {}, batch-start copies refused {})",
                             gpu::FRAMES.load(std::sync::atomic::Ordering::Relaxed),
                             gpu::exec::draw::SHADOW_WAITS.load(std::sync::atomic::Ordering::Relaxed),
-                            gpu::exec::draw::SHADOW_STOPS.load(std::sync::atomic::Ordering::Relaxed)
+                            gpu::exec::draw::SHADOW_STOPS.load(std::sync::atomic::Ordering::Relaxed),
+                            gpu::exec::NO_SNAP_REFUSED[0].load(std::sync::atomic::Ordering::Relaxed),
+                            gpu::exec::NO_SNAP_REFUSED[1].load(std::sync::atomic::Ordering::Relaxed)
                         );
                         Ok(())
                     }
