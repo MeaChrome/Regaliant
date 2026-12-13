@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.11-fork.rc3 (MeaChrome fork)
+
+Based on Regaliant 0.1.10. Changes since rc2, all for DLSS, FSR and XeSS:
+
+- DLSS upscaling showed the game's own TAA picture, scaled up, in place of DLSS's every other
+  frame or so: the composite at the upscaler's size is drawn only when the upscaler's last
+  evaluation went through, and DLSS's deferred evaluation cleared that flag at its start, so a
+  composite recorded on the command processor's thread meanwhile took the title's picture. The
+  flag is now set only once the outcome is known. Fine detail no longer flickers between the two
+  pictures; DLSS's developer overlay no longer blinks.
+- Fog and smoke drew as thick opaque puffs with hard, speckled edges while any upscaler rendered
+  below the screen's size (3-1's prison at Performance). The negative texture level-of-detail
+  bias for upscaling also shifted the levels the title picks itself, on samplers shared between
+  materials; it is now off by default (`DS_UPSCALE_MIP_BIAS=<factor>` brings it back).
+- The upscalers get the title's TAA reactive mask (resource 8, red: transparent effects) as
+  Streamline's bias-current-colour hint, FSR's reactive mask and XeSS's responsive pixel mask
+  (`DS_UPSCALE_REACTIVE=0`: not).
+- While an upscaler upscales, the title's camera jitter takes 8 x ratio^2 Halton phases (at most
+  the 47 of its table) instead of 8 (`DS_JITTER_PHASES=<n>`).
+- Diagnosis: `DS_DLSS_PRESET`, `DS_DLSS_MV_JITTERED`, `DS_SAVE_PROGRAM`.
+
 ## 0.1.11-fork.rc2 (MeaChrome fork)
 
 Based on Regaliant 0.1.10. Changes since rc1:

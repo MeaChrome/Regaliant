@@ -1,4 +1,4 @@
-# Regaliant 0.1.11-fork.rc2: fork build with three graphics fixes and a benchmark
+# Regaliant 0.1.11-fork.rc3: fork build with graphics and upscaler fixes and a benchmark
 
 An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.1.10 from the fork
 [MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). It does **not** come from the
@@ -56,8 +56,23 @@ official release.
    | Build | FPS | 1% low |
    |---|---|---|
    | Official 0.1.10, built from source the same way (no PGO) | 51.1 | 37.4 |
-   | This build (0.1.11-fork.rc2) | 51.0 | 38.3 |
+   | 0.1.11-fork.rc2 / rc3 | 51.0 | 38.3 |
    | 0.1.11-fork.rc1 | 49.0 | 36.9 |
+
+5. **DLSS, FSR and XeSS upscaling fixed.** While an upscaler rendered below the screen's
+   resolution (Quality, Balanced, Performance):
+   - **DLSS showed its own picture only every other frame or so.** The frames in between were the
+     game's own TAA picture, scaled up. Fine detail flickered between the two pictures and fog
+     looked flat; DLSS's developer overlay blinked. The cause was a race between the thread that
+     records the final composite and the one that plays DLSS's evaluation. Every frame is now
+     DLSS's.
+   - **Fog and smoke came out as thick, opaque puffs** with hard, speckled edges (for example in
+     the prison of 3-1), with every upscaler. The cause was the negative texture level-of-detail
+     bias the port added for upscaling: the game's samplers are shared between materials and the
+     bias also moves the levels the game picks itself. The bias is now off. If textures look
+     soft at Performance, the Sharpness setting sharpens the final picture without that effect.
+   - The upscalers now also get the game's TAA reactive mask (where fog and particles are drawn)
+     and more jitter phases while upscaling (8 x ratio squared, as NVIDIA and AMD recommend).
 
 Everything else is as in the official 0.1.10.
 
