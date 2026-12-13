@@ -664,6 +664,23 @@ fn sampler_key_extra() -> u32 {
     aniso | ((bias16 as u32 & 0xff) << 8)
 }
 
+#[derive(Clone, Copy)]
+enum BiasOn {
+    All,
+    Aniso,
+    Wrap,
+}
+
+/// Which surface samplers take the upscalers' level-of-detail bias (`sampler`).
+fn upscale_bias_on() -> BiasOn {
+    static ON: std::sync::OnceLock<BiasOn> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("DS_UPSCALE_MIP_BIAS_ON").ok().as_deref() {
+        Some("all") => BiasOn::All,
+        Some("wrap") => BiasOn::Wrap,
+        _ => BiasOn::Aniso,
+    })
+}
+
 /// The title's own biases on its surface textures' samplers, counted over the first 512 made and
 /// logged once (diagnosis: whether its samplers already sharpen for its own TAA's upscale).
 fn note_title_bias(bias: f32) {
@@ -8240,7 +8257,18 @@ impl Images {
         if surface {
             note_title_bias(lod_bias);
         }
-        let lod_bias = lod_bias + if surface { bias16 as f32 / 16.0 } else { 0.0 };
+        // (Only on the surfaces the title filters anisotropically itself: its walls, floors and
+        // objects. On all of them, the fog and smoke sprites of 3-1's prison came out as thick
+        // opaque puffs with hard, speckled edges while an upscaler filled in at Performance (none
+        // at the same render size with the title's TAA, 2026-12-13). `DS_UPSCALE_MIP_BIAS_ON=all`:
+        // every surface sampler as before; `=wrap`: those repeating in both directions.)
+        let biased = surface
+            && match upscale_bias_on() {
+                BiasOn::All => true,
+                BiasOn::Aniso => aniso > 0,
+                BiasOn::Wrap => b(s[0], 0, 3) == 0 && b(s[0], 3, 3) == 0,
+            };
+        let lod_bias = lod_bias + if biased { bias16 as f32 / 16.0 } else { 0.0 };
         let ci = vk::SamplerCreateInfo::default()
             .mag_filter(filt(b(s[2], 20, 2)))
             .min_filter(filt(b(s[2], 22, 2)))
