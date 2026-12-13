@@ -342,6 +342,11 @@ pub fn setup(stage: Stage, cfg: &mut crate::Config) {
         // (Its own user folder for the route's save and the copied settings, but the player's
         // cache: the native renderer finds its prepared shaders, the DLSS check's result and its
         // runtime files there, `native_rt::native_cache`, as in the player's own game.)
+        // (Uncapped: the native renderer's own swapchain waits for the display's refresh, FIFO,
+        // unless told otherwise, which held the run at the screen's rate.)
+        if std::env::var_os("DS_UNCAPPED").is_some_and(|v| v == "1") {
+            unsafe { crate::set_unless_given("DS_PRESENT_MODE", "immediate") };
+        }
         let game = dsconfig::paths::Paths { cache: player.cache.clone(), ..paths.clone() };
         let runtime = game.runtime();
         cfg.paths = game;
@@ -1684,7 +1689,7 @@ fn bench_render() -> String {
 
 /// The version and GPU for results.txt's line.
 fn bench_label() -> String {
-    let gpu = crate::gpu::vk::try_ctx().map_or_else(|| "unknown GPU".to_string(), |c| c.device_name.to_string());
+    let gpu = crate::native_rt::GPU_NAME.get().cloned().or_else(|| crate::gpu::vk::try_ctx().map(|c| c.device_name.to_string())).unwrap_or_else(|| "unknown GPU".to_string());
     let tag = env!("FORK_TAG");
     let version = if tag.is_empty() { format!("Regaliant {}", env!("REGALIANT_VERSION")) } else { format!("Regaliant {}", tag.trim_start_matches('v')) };
     format!("{version} | {gpu} | {} | {}", bench_aa(), bench_render())
