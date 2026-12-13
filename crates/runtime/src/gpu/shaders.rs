@@ -3749,6 +3749,30 @@ pub(crate) fn d3_resources(insts: &[rdna::Inst], plan: &Plan) -> u64 {
 /// Translates `insts` (planned as `plan`) for `spec` and keeps the
 /// translation under (plan_key, spec_hash) for `key_spec` (the spec it is
 /// kept for: the code base left out).
+/// Diagnosis (`DS_SAVE_PROGRAM=<hex address>[;...]`): those programs' code into the run folder's
+/// shaders/ once, at their first translation or draw (any installation: for offline disassembly
+/// on the player's own PC). `fallback`: the size when the title did not record one.
+pub(crate) fn save_program_once(addr: u64, fallback: usize) {
+    static SAVE: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    static DONE: parking_lot::Mutex<Vec<u64>> = parking_lot::Mutex::new(Vec::new());
+    let save = SAVE.get_or_init(|| std::env::var("DS_SAVE_PROGRAM").map(|v| v.split([';', ',']).filter_map(|a| u64::from_str_radix(a.trim().trim_start_matches("0x"), 16).ok()).collect()).unwrap_or_default());
+    if !save.contains(&addr) || DONE.lock().contains(&addr) {
+        return;
+    }
+    let Some(dir) = crate::run_dir() else { return };
+    let size = crate::hle::libs::agc::shader_code_size(addr).unwrap_or(fallback);
+    if size == 0 || !super::cp::guest_readable(addr, size as u64) {
+        return;
+    }
+    DONE.lock().push(addr);
+    let sdir = dir.join("shaders");
+    let _ = std::fs::create_dir_all(&sdir);
+    // SAFETY: readable guest memory (checked above).
+    let bytes = unsafe { std::slice::from_raw_parts(addr as *const u8, size) };
+    let _ = std::fs::write(sdir.join(format!("{addr:012x}.bin")), bytes);
+    crate::info!("shader {addr:#x} saved ({size} bytes, DS_SAVE_PROGRAM)");
+}
+
 fn translate_kept(addr: u64, insts: &[rdna::Inst], plan: &Arc<Plan>, plan_key: u64, spec_hash: u64, spec: &Spec, key_spec: Spec) -> Result<Arc<Translated>, String> {
     let t0 = std::time::Instant::now();
     // (Kept across runs: `gpu::trcache`.)
@@ -3773,6 +3797,7 @@ fn translate_kept(addr: u64, insts: &[rdna::Inst], plan: &Arc<Plan>, plan_key: u
     if ms >= 100 {
         crate::info!("{:?} shader {addr:#x}: translated in {ms} ms ({} instructions, {} SPIR-V words)", spec.stage, insts.len(), out.spirv.len());
     }
+    save_program_once(addr, insts.last().map_or(0, |l| (l.pc + 4 * l.len as u32) as usize));
     // Diagnosis (`DS_TRANSLATE_STATS=1`): every translation's size and the
     // spec's lane model, for a census of the costliest programs; 2 also
     // saves each program and its SPIR-V into the run directory's shaders/.

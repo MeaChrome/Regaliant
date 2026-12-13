@@ -1848,6 +1848,7 @@ impl Exec {
         let t_prog = super::prog_census().then(std::time::Instant::now);
         self.census_kind = 0;
         let ps_now = ((cp.reg(Space::Sh, 0x08) as u64) | ((cp.reg(Space::Sh, 0x09) as u64 & 0xFF) << 32)) << 8;
+        shaders::save_program_once(ps_now, 0x4000);
         // Real upscaling's stage B (`gpu::upcomp`): the title's composite drawn again at the
         // upscaler's size after its own draw, and the output pass reading that.
         let stage_b = (ps_now == super::super::upcomp::SCENE_COMPOSITE_PS || ps_now == super::super::uiscale::COMPOSITE_PS) && super::super::upcomp::size_for(crate::dispmode::render_size()).is_some();
