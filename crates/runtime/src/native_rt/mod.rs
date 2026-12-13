@@ -55,6 +55,9 @@ pub fn own() -> bool {
     tex::on()
 }
 
+/// The executor's graphics card's name (the benchmark's results line, `prepplay::bench_label`).
+pub static GPU_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// The folder of the native line's caches (the pipeline store, the translations, the kept variants
 /// and the pipeline cache's file): `DS_NATIVE_CACHE_DIR` for a test (a new player's caches apart
 /// from the line's; a relative path is under the runtime's cache folder), else the shaders folder
