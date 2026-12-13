@@ -339,16 +339,19 @@ pub fn setup(stage: Stage, cfg: &mut crate::Config) {
     // The benchmark plays as the player would see and hear it: the rest of the setup is the
     // preparation's (as Monumental's benchmark does).
     if stage == Stage::Bench {
-        // (Its own user folder for the route's save and the copied settings, but the player's
-        // cache: the native renderer finds its prepared shaders, the DLSS check's result and its
-        // runtime files there, `native_rt::native_cache`, as in the player's own game.)
         // (Uncapped: the native renderer's own swapchain waits for the display's refresh, FIFO,
         // unless told otherwise, which held the run at the screen's rate.)
         if std::env::var_os("DS_UNCAPPED").is_some_and(|v| v == "1") {
             unsafe { crate::set_unless_given("DS_PRESENT_MODE", "immediate") };
         }
+        // (Its own user folder for the route's save and the copied settings, but the player's
+        // cache: the native renderer finds its prepared shaders and the DLSS check's result
+        // there, `native_rt::native_cache`, as in the player's own game. The title's runtime
+        // folders stay the run's own, `DS_RUNTIME_DIR`: the route's automation file goes to its
+        // devlog, and in the player's the next normal game would play the route.)
         let game = dsconfig::paths::Paths { cache: player.cache.clone(), ..paths.clone() };
-        let runtime = game.runtime();
+        let runtime = paths.runtime();
+        unsafe { std::env::set_var("DS_RUNTIME_DIR", &runtime) };
         cfg.paths = game;
         cfg.cache = Some(store.clone());
         let _ = SETUP.set(Setup { stage, player_user: player.user.clone(), player_paths: player, own_paths: paths, progress: cfg.progress.clone(), runtime, store, threads: 0, chunk: None, deadline: None });
