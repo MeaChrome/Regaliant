@@ -63,10 +63,17 @@ pub fn size_for(r: (u32, u32)) -> Option<(u32, u32)> {
 /// upscaler's last evaluation went through (else its image holds an older frame).
 pub fn wanted(r: (u32, u32)) -> Option<(u32, u32)> {
     if !super::upscale::last_eval_ok() {
+        if size_for(r).is_some() {
+            NOT_OK.fetch_add(1, Relaxed);
+        }
         return None;
     }
     size_for(r)
 }
+
+/// Composites left the title's while stage B held because the upscaler's last evaluation had not
+/// gone through (status line).
+static NOT_OK: AtomicU64 = AtomicU64::new(0);
 
 /// The composite drawn again: what the output pass after it reads.
 #[derive(Clone, Copy, Debug)]
@@ -224,7 +231,7 @@ pub fn status_line() -> String {
     if made == 0 && drawn == 0 {
         return String::new();
     }
-    format!("    upscaler composites at the upscaler's size: {drawn} drawn, {} read by the output pass, {made} images made{}\n", READ.load(Relaxed), if FAILED.load(Relaxed) != 0 { " (off: see the warning)" } else { "" })
+    format!("    upscaler composites at the upscaler's size: {drawn} drawn, {} read by the output pass, {} left the title's (the evaluation not through), {made} images made{}\n", READ.load(Relaxed), NOT_OK.load(Relaxed), if FAILED.load(Relaxed) != 0 { " (off: see the warning)" } else { "" })
 }
 
 /// Composites drawn again, and read by the output pass.

@@ -2565,7 +2565,11 @@ fn dlss_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
             static N_EVAL: AtomicU32 = AtomicU32::new(0);
             let viewport = SlViewport { base: SlBase::new(SL_VIEWPORT, 1), value: 0 };
             let mut token: *const c_void = std::ptr::null();
-            EVAL_OK.store(false, Relaxed);
+            // (EVAL_OK only once the outcome is known: the composite of an upscaled frame, recorded
+            // on another thread, reads it (`upcomp::wanted`). Set false here first, a composite
+            // recorded while Streamline evaluated took the title's own picture: every other frame
+            // or so with DLSS upscaling, DLSS's indicator blinking and fine detail flickering
+            // between the two pictures; FSR and XeSS never cleared it first.)
             // (A start's first evaluations make DLSS's feature: on trial whenever they come.)
             let _call = sl_call_if(DLSS_EVALS.fetch_add(1, Relaxed) < DLSS_EVALS_ON_TRIAL);
             // (The title's frame as Streamline's index: frame generation's calls for this frame use
@@ -2573,6 +2577,7 @@ fn dlss_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
             let index = frame.map(|f| f as u32);
             let r = frame_token(&mut token, index.as_ref().map_or(std::ptr::null(), |i| i as *const u32));
             if r != SL_OK || token.is_null() {
+                EVAL_OK.store(false, Relaxed);
                 warn_some(&N_TOKEN, "slGetNewFrameToken", r);
                 return;
             }
