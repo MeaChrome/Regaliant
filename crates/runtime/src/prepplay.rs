@@ -67,6 +67,8 @@ impl Stage {
 pub const EXIT_STOPPED: i32 = 12;
 /// A stage that could not go on (a screen it waited for did not come).
 pub const EXIT_FAILED: i32 = 13;
+/// The benchmark found no new game's save to start from (the launcher plays the new game first).
+pub const EXIT_NO_NEWGAME: i32 = 18;
 
 /// The character's name in the self-play's own save.
 const NAME: &str = "Prepare";
@@ -424,9 +426,25 @@ fn prepare_files(s: &Setup) {
             let _ = std::fs::remove_file(f);
         }
     }
-    if matches!(s.stage, Stage::Tour | Stage::Bench) {
+    if s.stage == Stage::Tour {
         newgame_save_for_part(paths);
     }
+    // (The benchmark: only from a save with a character. Kept empty, the route stood at the
+    // character creation; an empty copy kept from before goes.)
+    if s.stage == Stage::Bench {
+        let kept = newgame_saves(paths);
+        if kept.is_dir() && !has_character(&kept) {
+            let _ = std::fs::remove_dir_all(&kept);
+        }
+        if has_character(&kept) || has_character(&paths.saves()) {
+            newgame_save_for_part(paths);
+        }
+    }
+}
+
+/// Whether a save folder holds the characters' save (`SAVEDATA0PlayerProfile0`).
+fn has_character(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().contains("PlayerProfile") || (e.path().is_dir() && has_character(&e.path()))))
 }
 
 /// The new game's save as its step left it (`newgame_save_for_part`).
@@ -502,6 +520,10 @@ pub fn start() {
             end(0);
         });
         return;
+    }
+    if s.stage == Stage::Bench && !has_character(&newgame_saves(&s.own_paths)) {
+        crate::error!("prepare-play: the benchmark has no new game's save to start from (the launcher plays the new game first: --prepare-play newgame)");
+        end(EXIT_NO_NEWGAME);
     }
     let devlog = s.runtime.join("devlog");
     let _ = std::fs::create_dir_all(&devlog);
@@ -1224,8 +1246,8 @@ impl Play {
                     self.done_steps = (self.done_steps + 1).min(self.total);
                     self.write_progress();
                 } else if what == "done" {
-                    let dir = SETUP.get().map_or_else(|| crate::paths().user.join("benchmarks"), |s| s.player_user.join("benchmarks"));
-                    match crate::bench::report(&marks, &bench_header(), &dir) {
+                    let dir = SETUP.get().map_or_else(|| crate::paths().user.join("benchmark"), |s| s.player_user.join("benchmark"));
+                    match crate::bench::report(&marks, &bench_header(), &bench_label(), &dir) {
                         Ok(p) => crate::info!("benchmark: report in {}", p.display()),
                         Err(e) => crate::error!("benchmark: report not written: {e}"),
                     }
@@ -1603,6 +1625,12 @@ fn bench_header() -> String {
         h.push_str(&format!("\nGPU: {} (driver {:#x})", c.device_name, props.driver_version));
     }
     h
+}
+
+/// The version and GPU for results.txt's line.
+fn bench_label() -> String {
+    let gpu = crate::gpu::vk::try_ctx().map_or_else(|| "unknown GPU".to_string(), |c| c.device_name.to_string());
+    format!("Regaliant {} (fork) | {gpu}", env!("REGALIANT_VERSION"))
 }
 
 /// "w-l" as (world, level).
