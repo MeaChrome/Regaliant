@@ -3,8 +3,9 @@
 //! in a window, with the player's settings; here its measurements. Every flip's time and, every
 //! `SAMPLE_MS`, the process's memory and video memory are recorded while it runs; the route's
 //! markers (`dsport-bench: ...` lines, at their log times) cut them into segments, and `report`
-//! writes the table to `<user>\benchmarks\<time>.txt` and `.csv` in Monumental's layout, so that
-//! the two compare.
+//! writes the table to `<user>\benchmark\<time>.txt` and `.csv` in Monumental's layout, so that
+//! the two compare, and one line for the run to `<user>\benchmark\results.txt` (the launcher's
+//! Benchmark page lists them; `DS_BENCH_WARMUP=1`, its warm-up run: none).
 
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -111,7 +112,7 @@ fn gb(b: u64) -> f64 {
 }
 
 /// The report: `<dir>\<time>.txt` and `.csv` (the path of the text).
-pub fn report(marks: &Marks, header: &str, dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+pub fn report(marks: &Marks, header: &str, label: &str, dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     ON.store(false, Relaxed);
     let flips = std::mem::take(&mut *FLIPS.lock());
     let samples = std::mem::take(&mut *SAMPLES.lock());
@@ -123,6 +124,7 @@ pub fn report(marks: &Marks, header: &str, dir: &std::path::Path) -> std::io::Re
     }
     txt.push_str(&format!("\nSegments\n  {:<26} {:>6} {:>6} {:>6} {:>7} {:>8} {:>5} {:>5} {:>13} {:>8} {:>6}\n", "", "secs", "fps", "1%", "0.1%", "worst ms", ">33", ">50", "RAM avg/peak", "private", "VRAM"));
     let mut all: Vec<u64> = Vec::new();
+    let mut summary = None;
     for (name, from, to) in &marks.segments {
         let f: Vec<u64> = flips.iter().copied().filter(|t| t >= from && t <= to).collect();
         let s: Vec<&Sample> = samples.iter().filter(|x| x.us >= *from && x.us <= *to).collect();
@@ -157,6 +159,7 @@ pub fn report(marks: &Marks, header: &str, dir: &std::path::Path) -> std::io::Re
         }
         if let Some(fr) = frames(&ts) {
             txt.push_str(&format!("\nAll segments: {:.1} fps, 1% low {:.1}, 0.1% low {:.1}, worst frame {:.1} ms, {} frames over 33 ms, {} over 50 ms\n", fr.fps, fr.low1, fr.low01, fr.worst_ms, fr.over33, fr.over50));
+            summary = Some(format!("{:.1} fps | 1% low {:.1} | 0.1% low {:.1} | worst {:.1} ms", fr.fps, fr.low1, fr.low01, fr.worst_ms));
         }
     }
     if let Some(p) = samples.iter().map(|x| x.private).max() {
@@ -171,6 +174,27 @@ pub fn report(marks: &Marks, header: &str, dir: &std::path::Path) -> std::io::Re
     let path = dir.join(format!("{}.txt", crate::utc_stamp()));
     std::fs::write(&path, &txt)?;
     std::fs::write(path.with_extension("csv"), csv)?;
+    // One line a run: `<local time> | <version> | <GPU> | <fps> | 1% low | 0.1% low | worst | <report>`.
+    if std::env::var("DS_BENCH_WARMUP").ok().as_deref() != Some("1") {
+        if let Some(sum) = summary {
+            use std::io::Write;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let line = format!("{} | {label} | {sum} | {name}\n", local_stamp());
+            std::fs::OpenOptions::new().create(true).append(true).open(dir.join("results.txt"))?.write_all(line.as_bytes())?;
+        }
+    }
     crate::info!("benchmark:\n{txt}");
     Ok(path)
+}
+
+/// The local time as "YYYY-MM-DD HH:MM" (results.txt's lines).
+fn local_stamp() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: FFI, a plain out parameter.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
 }
