@@ -2360,7 +2360,8 @@ fn base_constants(jitter: (f32, f32), render: (u32, u32), reset: bool) -> SlCons
         reset: if reset { SL_TRUE } else { SL_FALSE },
         orthographic_projection: SL_FALSE,
         motion_vectors_dilated: SL_FALSE,
-        motion_vectors_jittered: SL_FALSE,
+        // (`DS_DLSS_MV_JITTERED=1`, diagnosis: told the motion vectors hold the jitter.)
+        motion_vectors_jittered: if env_flag("DS_DLSS_MV_JITTERED") == Some(true) { SL_TRUE } else { SL_FALSE },
         min_relative_linear_depth_object_separation: 40.0,
     }
 }
@@ -2402,6 +2403,13 @@ fn sl_resource(t: &Tex) -> SlResource {
 }
 
 /// DLSS's options for a replacement in `mode` (sl::DLSSOptions, version 3).
+/// `DS_DLSS_PRESET=<n>` (diagnosis): DLSS's preset for every mode (sl::DLSSPreset: 0 DLSS's
+/// default, 5 preset E (CNN), 10 J, 11 K (transformer)).
+fn dlss_preset() -> u32 {
+    static P: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("DS_DLSS_PRESET").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
 fn dlss_options(inp: &Inputs, mode: u32) -> SlDlssOptions {
     SlDlssOptions {
         base: SlBase::new(SL_DLSS_OPTIONS, 3),
@@ -2414,12 +2422,12 @@ fn dlss_options(inp: &Inputs, mode: u32) -> SlDlssOptions {
         color_buffers_hdr: if inp.ldr || env_flag("DS_DLSS_HDR") == Some(false) { SL_FALSE } else { SL_TRUE },
         indicator_invert_x: SL_FALSE,
         indicator_invert_y: SL_FALSE,
-        dlaa_preset: 0,
-        quality_preset: 0,
-        balanced_preset: 0,
-        performance_preset: 0,
-        ultra_performance_preset: 0,
-        ultra_quality_preset: 0,
+        dlaa_preset: dlss_preset(),
+        quality_preset: dlss_preset(),
+        balanced_preset: dlss_preset(),
+        performance_preset: dlss_preset(),
+        ultra_performance_preset: dlss_preset(),
+        ultra_quality_preset: dlss_preset(),
         use_auto_exposure: if inp.ldr || env_flag("DS_DLSS_AUTOEXP") == Some(false) { SL_FALSE } else { SL_TRUE },
         alpha_upscaling_enabled: SL_FALSE,
     }
@@ -2510,6 +2518,10 @@ fn dlss_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
     let opts = dlss_options(inp, mode);
     let res = [sl_resource(&inp.depth), sl_resource(&inp.velocity), sl_resource(&inp.color), sl_resource(&inp.output), inp.reactive.as_ref().map_or_else(|| sl_resource(&inp.depth), sl_resource)];
     let reactive = inp.reactive.is_some();
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| crate::info!("upscaler: DLSS {} the TAA's reactive mask (bias current colour hint), preset {}", if reactive { "gets" } else { "does not get" }, dlss_preset()));
+    }
     let extent = SlExtent { top: 0, left: 0, width: inp.in_width, height: inp.in_height };
     let out_extent = SlExtent { top: 0, left: 0, width: inp.width, height: inp.height };
     let (frame_token, set_constants, evaluate) = (s.frame_token, s.set_constants, s.evaluate);
