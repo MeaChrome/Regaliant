@@ -3150,7 +3150,8 @@ This happens when other software takes that range. Restart the PC and try again.
 
     // Guest file system. The supplied game tree is mounted read-only; all
     // writable state lives in the port's own folders (`dsconfig::paths`).
-    let rt = cfg.paths.runtime();
+    // `DS_RUNTIME_DIR`: other runtime folders (the benchmark's own, `prepplay::setup`).
+    let rt = std::env::var_os("DS_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| cfg.paths.runtime());
     for d in ["temp0", "download0", "data", "devlog"] {
         hle::kernel::fs::ensure_dir(&rt.join(d));
     }
