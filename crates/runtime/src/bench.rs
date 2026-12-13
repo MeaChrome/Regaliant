@@ -32,7 +32,7 @@ pub fn start() {
         crate::log::set_thread_name("bench-sampler");
         while ON.load(Relaxed) {
             let (working_set, private) = memory();
-            let vram = crate::gpu::vk::try_ctx().and_then(|c| c.local_heap_use()).map_or(0, |v| v.0);
+            let vram = crate::native_rt::local_heap_use().or_else(|| crate::gpu::vk::try_ctx().and_then(|c| c.local_heap_use())).map_or(0, |v| v.0);
             SAMPLES.lock().push(Sample { us: crate::hle::kernel::time::process_time_us(), working_set, private, vram });
             std::thread::sleep(std::time::Duration::from_millis(SAMPLE_MS));
         }
