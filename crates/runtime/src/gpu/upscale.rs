@@ -755,6 +755,10 @@ pub struct Inputs {
     pub depth: Tex,
     pub velocity: Tex,
     pub output: Tex,
+    /// The title's TAA's reactive mask (red: where transparent effects such as fog were drawn, the
+    /// history to be trusted less), at the render size: None when it is not bound as expected or
+    /// `DS_UPSCALE_REACTIVE=0`.
+    pub reactive: Option<Tex>,
     /// The render size (the inputs').
     pub in_width: u32,
     pub in_height: u32,
@@ -794,6 +798,13 @@ pub fn record(cmd: vk::CommandBuffer, inp: &Inputs) -> bool {
         Kind::Fsr if ready(Kind::Fsr) => fsr_record(cmd, inp, reset),
         _ => false,
     }
+}
+
+/// The title's TAA's reactive mask goes to the upscaler (`Inputs::reactive`; `DS_UPSCALE_REACTIVE=0`:
+/// not, as before 2026-12-13).
+pub fn reactive_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DS_UPSCALE_REACTIVE").ok().as_deref() != Some("0"))
 }
 
 fn env_pair(name: &str) -> (f32, f32) {
@@ -1055,7 +1066,7 @@ unsafe extern "C" fn xess_log(msg: *const c_char, level: i32) {
 /// The context, made at the first use for its sizes.
 struct XessState {
     ctx: Handle,
-    key: (u32, u32, u32, u32, bool),
+    key: (u32, u32, u32, u32, bool, bool),
     frame: u32,
     /// The flip it last ran at (`free_retired`: one left unused while another Anti-Aliasing is
     /// chosen).
@@ -1072,8 +1083,10 @@ fn xess_quality(ratio: f32) -> i32 {
 }
 
 const XESS_INIT_FLAG_LDR_INPUT_COLOR: u32 = 1 << 6;
-/// The depth is reversed (near 1, far 0). (Bit 3 asks for a responsive-pixel mask.)
+/// The depth is reversed (near 1, far 0).
 const XESS_INIT_FLAG_INVERTED_DEPTH: u32 = 1 << 1;
+/// A responsive-pixel mask comes with each execution (`Inputs::reactive`).
+const XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK: u32 = 1 << 3;
 
 // SAFETY: the context handle is used under this mutex and on the recorder.
 unsafe impl Send for XessState {}
@@ -1086,7 +1099,7 @@ fn xess_view(t: &Tex, w: u32, h: u32) -> XessView {
 
 fn xess_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
     let Some(x) = xess() else { return false };
-    let key = (inp.in_width, inp.in_height, inp.width, inp.height, inp.ldr);
+    let key = (inp.in_width, inp.in_height, inp.width, inp.height, inp.ldr, inp.reactive.is_some());
     let mut st = XESS_STATE.lock();
     if st.as_ref().is_some_and(|s| s.key != key) {
         // (Other sizes: a new context, the old one freed a few frames later: `retire`.)
@@ -1104,7 +1117,7 @@ fn xess_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
         }
         unsafe { (x.logging)(h, 2, xess_log) };
         let quality = xess_quality(inp.ratio());
-        let flags = (if inp.ldr { XESS_INIT_FLAG_LDR_INPUT_COLOR } else { 0 }) | XESS_INIT_FLAG_INVERTED_DEPTH;
+        let flags = (if inp.ldr { XESS_INIT_FLAG_LDR_INPUT_COLOR } else { 0 }) | XESS_INIT_FLAG_INVERTED_DEPTH | if inp.reactive.is_some() { XESS_INIT_FLAG_RESPONSIVE_PIXEL_MASK } else { 0 };
         let init = XessInit { output: Xess2d { x: inp.width, y: inp.height }, quality, flags, ..Default::default() };
         let r = unsafe { (x.init)(h, &init) };
         if r != 0 {
@@ -1133,6 +1146,7 @@ fn xess_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
         velocity: xess_view(&inp.velocity, w, h),
         depth: xess_view(&inp.depth, w, h),
         output: xess_view(&inp.output, inp.width, inp.height),
+        responsive: inp.reactive.as_ref().map_or_else(XessView::default, |t| xess_view(t, w, h)),
         jitter_x: jx * sx,
         jitter_y: jy * sy,
         exposure_scale: 1.0,
@@ -1208,6 +1222,8 @@ const SL_OK: i32 = 0;
 const SL_DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
 const SL_USE_MANUAL_HOOKING: u64 = 1 << 2;
 // BufferType.
+/// kBufferTypeBiasCurrentColorHint: lerp(history, current, bias), 1 rejecting the history.
+const SL_BIAS_CURRENT_COLOR: u32 = 29;
 const SL_DEPTH: u32 = 0;
 const SL_MOTION_VECTORS: u32 = 1;
 const SL_SCALING_INPUT_COLOR: u32 = 3;
@@ -2492,7 +2508,8 @@ fn dlss_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
         framegen::fill_camera(&mut consts, f);
     }
     let opts = dlss_options(inp, mode);
-    let res = [sl_resource(&inp.depth), sl_resource(&inp.velocity), sl_resource(&inp.color), sl_resource(&inp.output)];
+    let res = [sl_resource(&inp.depth), sl_resource(&inp.velocity), sl_resource(&inp.color), sl_resource(&inp.output), inp.reactive.as_ref().map_or_else(|| sl_resource(&inp.depth), sl_resource)];
+    let reactive = inp.reactive.is_some();
     let extent = SlExtent { top: 0, left: 0, width: inp.in_width, height: inp.in_height };
     let out_extent = SlExtent { top: 0, left: 0, width: inp.width, height: inp.height };
     let (frame_token, set_constants, evaluate) = (s.frame_token, s.set_constants, s.evaluate);
@@ -2541,9 +2558,10 @@ fn dlss_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
                 warn_some(&N_OPT, "slDLSSSetOptions", r);
             }
             let tag = |i: usize, ty: u32| SlResourceTag { base: SlBase::new(SL_RESOURCE_TAG, 1), resource: &res[i], ty, lifecycle: SL_VALID_UNTIL_EVALUATE, extent: if i == 3 { out_extent } else { extent } };
-            let tags = [tag(0, SL_DEPTH), tag(1, SL_MOTION_VECTORS), tag(2, SL_SCALING_INPUT_COLOR), tag(3, SL_SCALING_OUTPUT_COLOR)];
-            let inputs: [*const SlBase; 5] = [&viewport.base, &tags[0].base, &tags[1].base, &tags[2].base, &tags[3].base];
-            let r = evaluate(SL_FEATURE_DLSS, token, inputs.as_ptr(), inputs.len() as u32, cb);
+            let tags = [tag(0, SL_DEPTH), tag(1, SL_MOTION_VECTORS), tag(2, SL_SCALING_INPUT_COLOR), tag(3, SL_SCALING_OUTPUT_COLOR), tag(4, SL_BIAS_CURRENT_COLOR)];
+            let inputs: [*const SlBase; 6] = [&viewport.base, &tags[0].base, &tags[1].base, &tags[2].base, &tags[3].base, &tags[4].base];
+            let n = if reactive { 6 } else { 5 };
+            let r = evaluate(SL_FEATURE_DLSS, token, inputs.as_ptr(), n, cb);
             EVAL_OK.store(r == SL_OK, Relaxed);
             if r != SL_OK {
                 warn_some(&N_EVAL, "slEvaluateFeature (DLSS)", r);
@@ -2931,7 +2949,7 @@ fn fsr_record(cmd: vk::CommandBuffer, inp: &Inputs, reset: bool) -> bool {
         depth: ffx_resource(&inp.depth, FFX_STATE_COMPUTE_READ),
         motion_vectors: ffx_resource(&inp.velocity, FFX_STATE_COMPUTE_READ),
         exposure: FfxResource::default(),
-        reactive: FfxResource::default(),
+        reactive: inp.reactive.as_ref().map_or_else(FfxResource::default, |t| ffx_resource(t, FFX_STATE_COMPUTE_READ)),
         transparency_and_composition: FfxResource::default(),
         output: ffx_resource(&inp.output, FFX_STATE_UNORDERED_ACCESS),
         // (FSR's jitter: the image's shift, as rendered.)

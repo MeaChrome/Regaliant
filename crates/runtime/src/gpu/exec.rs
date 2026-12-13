@@ -21236,11 +21236,21 @@ impl Exec {
         let cmd = self.cmd();
         let target = output.image;
         super::vk::defer::external(cmd, Box::new(move |cb| super::upmerge::begin(cb, target)));
+        // The TAA's reactive mask (resource 8, an RGBA8 image whose red channel narrows the TAA's
+        // history clamp where transparent effects such as fog and particles were drawn): handed to
+        // the upscaler as its reactive / responsive / current-colour-bias mask
+        // (`upscale::reactive_on`). Without it the upscalers took such effects from their history
+        // and they flickered (Regaliant issue #54).
+        let reactive = match p.resources.get(8) {
+            Some(Resolved::Image(t)) if super::upscale::reactive_on() && (t.width, t.height) == (tc.width, tc.height) => super::images::with(|im| im.upscale_tex(t, false, frame)).ok(),
+            _ => None,
+        };
         let inp = super::upscale::Inputs {
             color,
             depth,
             velocity,
             output,
+            reactive,
             in_width: tc.width,
             in_height: tc.height,
             width: uw,
