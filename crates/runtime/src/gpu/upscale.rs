@@ -381,9 +381,14 @@ static MIP_BIAS16: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::
 
 /// The sizes in effect (`dispmode::tick`): the render size and the upscaler's output.
 pub fn note_sizes(render: (u32, u32), out: (u32, u32)) {
-    // (`DS_UPSCALE_MIP_BIAS=<factor>`, diagnosis: the bias times that; 0 none.)
+    // Off by default since 2026-12-13: the sampler's bias also shifts the levels the title picks
+    // itself (explicit-LOD samples, such as soft particles' depth and noise reads), and samplers
+    // are shared between materials. With it, 3-1's prison fog and smoke came out as thick opaque
+    // puffs with hard, speckled edges at Performance with every upscaler, whichever surfaces took
+    // it (all, anisotropic ones, repeating ones). `DS_UPSCALE_MIP_BIAS=<factor>`: the guidance's
+    // bias times that (1: as before).
     static FACTOR: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    let f = *FACTOR.get_or_init(|| std::env::var("DS_UPSCALE_MIP_BIAS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1.0));
+    let f = *FACTOR.get_or_init(|| std::env::var("DS_UPSCALE_MIP_BIAS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0));
     let b = if active() && render.1 > 0 && render.1 < out.1 { ((render.1 as f32 / out.1 as f32).log2() * f * 16.0).round() as i32 } else { 0 };
     if MIP_BIAS16.swap(b, Relaxed) != b {
         crate::info!("upscaler: texture bias {:+.2} for {}x{} to {}x{}", b as f32 / 16.0, render.0, render.1, out.0, out.1);

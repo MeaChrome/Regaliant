@@ -675,9 +675,9 @@ enum BiasOn {
 fn upscale_bias_on() -> BiasOn {
     static ON: std::sync::OnceLock<BiasOn> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("DS_UPSCALE_MIP_BIAS_ON").ok().as_deref() {
-        Some("all") => BiasOn::All,
+        Some("aniso") => BiasOn::Aniso,
         Some("wrap") => BiasOn::Wrap,
-        _ => BiasOn::Aniso,
+        _ => BiasOn::All,
     })
 }
 
@@ -8257,11 +8257,9 @@ impl Images {
         if surface {
             note_title_bias(lod_bias);
         }
-        // (Only on the surfaces the title filters anisotropically itself: its walls, floors and
-        // objects. On all of them, the fog and smoke sprites of 3-1's prison came out as thick
-        // opaque puffs with hard, speckled edges while an upscaler filled in at Performance (none
-        // at the same render size with the title's TAA, 2026-12-13). `DS_UPSCALE_MIP_BIAS_ON=all`:
-        // every surface sampler as before; `=wrap`: those repeating in both directions.)
+        // (`DS_UPSCALE_MIP_BIAS_ON=aniso|wrap`, with `DS_UPSCALE_MIP_BIAS`: only the surfaces the
+        // title filters anisotropically, or those repeating in both directions; neither kept 3-1's
+        // prison fog right, 2026-12-13: `upscale::note_sizes`.)
         let biased = surface
             && match upscale_bias_on() {
                 BiasOn::All => true,
