@@ -118,8 +118,8 @@ pub fn build(app: &mut App) {
         let r = (16, 212, 748, 296);
         let cols = [
             ("Date", 112),
-            ("Version", 150),
-            ("GPU", 180),
+            ("Version", 175),
+            ("GPU", 175),
             ("FPS", 60),
             ("1% low", 64),
             ("0.1% low", 70),

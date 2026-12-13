@@ -1630,7 +1630,9 @@ fn bench_header() -> String {
 /// The version and GPU for results.txt's line.
 fn bench_label() -> String {
     let gpu = crate::gpu::vk::try_ctx().map_or_else(|| "unknown GPU".to_string(), |c| c.device_name.to_string());
-    format!("Regaliant {} (fork) | {gpu}", env!("REGALIANT_VERSION"))
+    let tag = env!("FORK_TAG");
+    let version = if tag.is_empty() { format!("Regaliant {}", env!("REGALIANT_VERSION")) } else { format!("Regaliant {}", tag.trim_start_matches('v')) };
+    format!("{version} | {gpu}")
 }
 
 /// "w-l" as (world, level).

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.11-fork.rc2 (MeaChrome fork)
+
+Based on Regaliant 0.1.10. Changes since rc1:
+
+- The tutorial tower's flicker on NVIDIA RTX 30 series cards and older has a targeted fix. The
+  cause is one tiled lighting shader (cs 0x10088ab600) translated per lane: its light-mask unions
+  and screen-space differences read neighbouring lanes that had skipped a region, which Vulkan
+  leaves undefined. On these cards it now keeps the subgroup together at the EXEC and VCC
+  branches that skip such reads (new `Spec::narrow_votes`: 6 of its 23 branches). rc1's portable
+  translation modes for all shaders on these cards are reverted. Benchmark route on an RTX 3090:
+  rc1 49.0 fps, rc2 51.0 fps, official 0.1.10 built the same way 51.1 fps.
+- New Benchmark tab in the launcher: runs the game's benchmark (`--prepare-play bench`, the route
+  and report layout of Monumental 0.2.0's), makes the new game's save the route starts from when
+  missing, offers a warm-up run that is not counted, and lists the latest results. The game
+  writes its reports to `user\benchmark` and one line per run to `user\benchmark\results.txt`.
+  Without a new game's save the benchmark now ends with exit code 18 instead of waiting at the
+  character creation.
+
 ## 0.1.11-fork.rc1 (MeaChrome fork)
 
 Based on Regaliant 0.1.10. Fixes from the fork:
@@ -8,7 +26,7 @@ Based on Regaliant 0.1.10. Fixes from the fork:
   (reflection probes) no longer receive block copies from stale views of reused video memory.
   The guest-memory check for block views comes from Monumental (commit `cbcbc1a`).
 - The flickering tower in the tutorial is fixed on NVIDIA RTX 30 series cards and older: they now
-  get the portable shader translation modes.
+  get the portable shader translation modes (replaced in rc2).
 - One-frame shadow flashes in 1-1 (grass, leaves and ivy lit for a frame in the tunnel and the
   boss room) are fixed: recording past parallel runs (`tune past_runs`) is off by default. In-run
   A/B at the tunnel arch: 15-29 flashes per 40 s with it on, none with it off, at 55.1 against

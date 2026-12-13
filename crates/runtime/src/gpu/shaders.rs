@@ -2291,26 +2291,15 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
     }
-    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_plain_wanted() && pre_ada_plain_program(code_hash) {
+    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) {
         // Per lane with the EXEC and VCC branches that skip cross-lane reads decided per subgroup
         // (`Spec::lane_votes`, `Spec::narrow_votes`): its light-mask unions (`s_orn2_saveexec`
         // enabling every lane, then DPP rows, v_permlanex16, v_readlane of lanes 31 and 63) and
         // screen-space differences (DPP quad_perm, row_ror 8) read lanes that skipped a region;
         // decided per invocation those had left and the reads found no value (undefined in
         // Vulkan: an RTX 40 read what the wave needed, an RTX 3090 not; the tower flickered).
-        // `DS_PRE_ADA_MODE=wide`: every EXEC and VCC branch voted on (looked the same at the
-        // tower, ~1 fps on the benchmark route); `=plain`: the plain mode (~1.3 fps).
-        match pre_ada_mode() {
-            PreAdaMode::Plain => {
-                spec.per_lane = false;
-                spec.lane_votes = false;
-            }
-            PreAdaMode::Wide => spec.lane_votes = true,
-            PreAdaMode::Narrow => {
-                spec.lane_votes = true;
-                spec.narrow_votes = true;
-            }
-        }
+        spec.lane_votes = true;
+        spec.narrow_votes = true;
     }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
     spec.sg_waves = sg_wave_program(code_hash) && !plain_modes();
@@ -2338,44 +2327,20 @@ fn plain_modes() -> bool {
     forced.unwrap_or_else(|| !super::vk::subgroup_modes_checked())
 }
 
-/// PER_LANE_PROGRAMS entries translated in the plain mode on NVIDIA designs before the RTX 40
-/// series (`vk::nvidia_pre_ada`), by the same FNV-1a of their words. The tiled lighting pass cs
-/// 0x10088ab600 per lane drew the tutorial's tower with a flickering edge on an RTX 3090 (gone
-/// with this pass alone plain, `DS_PER_LANE_OFF=1`, 2026-12-12); the other passes per lane drew
-/// it right. Plain only here, so the other programs keep their speed: the earlier remedy (every
-/// program plain, maximal reconvergence, NaN preservation on the RTX 30 series) cost ~4.5% on
-/// the benchmark route.
-const PRE_ADA_PLAIN_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92];
+/// PER_LANE_PROGRAMS entries translated with narrow lane votes on NVIDIA designs before the RTX
+/// 40 series (`vk::nvidia_pre_ada`, `apply_modes`), by the same FNV-1a of their words. The tiled
+/// lighting pass cs 0x10088ab600 per lane drew the tutorial's tower with a flickering edge on an
+/// RTX 3090; the other passes per lane drew it right (each tried plain alone, 2026-12-12). Its
+/// earlier remedies cost more on the benchmark route: every program plain, maximal
+/// reconvergence and NaN preservation on the RTX 30 series ~5%, this pass plain ~2.6%, every
+/// EXEC and VCC branch voted on ~2.1%; narrow votes ~1.4%.
+const PRE_ADA_VOTE_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92];
 
-/// `DS_PRE_ADA_PLAIN=0` (diagnosis, boot): PRE_ADA_PLAIN_PROGRAMS per lane on those designs too,
-/// to study the flicker (`DS_EMU_CHECK`).
-fn pre_ada_plain_wanted() -> bool {
-    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    !*OFF.get_or_init(|| std::env::var("DS_PRE_ADA_PLAIN").ok().as_deref() == Some("0"))
-}
+/// Program hashes found in PRE_ADA_VOTE_PROGRAMS.
+static PRE_ADA_VOTE_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-#[derive(Clone, Copy)]
-enum PreAdaMode {
-    Narrow,
-    Wide,
-    Plain,
-}
-
-/// `DS_PRE_ADA_MODE` (boot): how PRE_ADA_PLAIN_PROGRAMS are translated there (see `apply_modes`).
-fn pre_ada_mode() -> PreAdaMode {
-    static MODE: std::sync::OnceLock<PreAdaMode> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("DS_PRE_ADA_MODE").ok().as_deref() {
-        Some("wide" | "votes") => PreAdaMode::Wide,
-        Some("plain") => PreAdaMode::Plain,
-        _ => PreAdaMode::Narrow,
-    })
-}
-
-/// Program hashes found in PRE_ADA_PLAIN_PROGRAMS.
-static PRE_ADA_PLAIN_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-
-fn pre_ada_plain_program(code_hash: u64) -> bool {
-    code_hash != 0 && PRE_ADA_PLAIN_HASHES.iter().any(|h| h.load(std::sync::atomic::Ordering::Relaxed) == code_hash)
+fn pre_ada_vote_program(code_hash: u64) -> bool {
+    code_hash != 0 && PRE_ADA_VOTE_HASHES.iter().any(|h| h.load(std::sync::atomic::Ordering::Relaxed) == code_hash)
 }
 
 /// Program hashes found in SG_WAVE_PROGRAMS.
@@ -2469,19 +2434,6 @@ pub(crate) fn note_program(code: &[u32], insts: &[rdna::Inst], hash: u64) {
     note_append(0, insts, hash);
 }
 
-/// `DS_PER_LANE_OFF=1,3` (diagnosis, boot): the PER_LANE_PROGRAMS entries at these places
-/// (counted from 1, in the list's order) are translated in the plain mode, one by one, to find
-/// which of them draws wrong on a device (the tutorial tower's flicker on an RTX 3090).
-fn per_lane_off(index: usize) -> bool {
-    static OFF: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
-    OFF.get_or_init(|| {
-        std::env::var("DS_PER_LANE_OFF")
-            .map(|v| v.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).collect())
-            .unwrap_or_default()
-    })
-    .contains(&(index + 1))
-}
-
 /// Notes a decoded program found in PER_LANE_PROGRAMS, NO_LOCKSTEP_PROGRAMS
 /// or SG_WAVE_PROGRAMS (by its hash).
 fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
@@ -2506,20 +2458,15 @@ fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
             }
         }
     }
-    let Some(index) = PER_LANE_PROGRAMS.iter().position(|p| p.0 == id) else { return };
-    let (_, what, votes) = PER_LANE_PROGRAMS[index];
-    if PRE_ADA_PLAIN_PROGRAMS.contains(&id) && !pre_ada_plain_program(hash) {
-        for slot in &PRE_ADA_PLAIN_HASHES {
+    let Some(&(_, what, votes)) = PER_LANE_PROGRAMS.iter().find(|p| p.0 == id) else { return };
+    if PRE_ADA_VOTE_PROGRAMS.contains(&id) && !pre_ada_vote_program(hash) {
+        for slot in &PRE_ADA_VOTE_HASHES {
             if slot.compare_exchange(0, hash, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
                 break;
             }
         }
     }
     if per_lane_program(hash) {
-        return;
-    }
-    if per_lane_off(index) {
-        crate::info!("shader {addr:#x}: not per lane ({what}; DS_PER_LANE_OFF)");
         return;
     }
     // (The vote list first: a preparation that finds the program per lane
