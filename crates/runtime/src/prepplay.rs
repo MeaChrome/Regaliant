@@ -329,14 +329,22 @@ pub fn setup(stage: Stage, cfg: &mut crate::Config) {
     // SAFETY: still the only thread (`main` calls this right after `parse_args`).
     unsafe {
         crate::set_unless_given("DS_TEXT_HOOK", TEXT_HOOK);
+        // (The native renderer's prepared shaders: the player's, not the run's own cache folder.)
+        if std::env::var_os("DS_NATIVE_CACHE_DIR").is_none() {
+            std::env::set_var("DS_NATIVE_CACHE_DIR", player.shaders());
+        }
         std::env::set_var("DS_IME_TEXT", NAME);
     }
     crate::input::SYSTEM_OFF.store(true, Relaxed);
     // The benchmark plays as the player would see and hear it: the rest of the setup is the
     // preparation's (as Monumental's benchmark does).
     if stage == Stage::Bench {
-        let runtime = paths.runtime();
-        cfg.paths = paths.clone();
+        // (Its own user folder for the route's save and the copied settings, but the player's
+        // cache: the native renderer finds its prepared shaders, the DLSS check's result and its
+        // runtime files there, `native_rt::native_cache`, as in the player's own game.)
+        let game = dsconfig::paths::Paths { cache: player.cache.clone(), ..paths.clone() };
+        let runtime = game.runtime();
+        cfg.paths = game;
         cfg.cache = Some(store.clone());
         let _ = SETUP.set(Setup { stage, player_user: player.user.clone(), player_paths: player, own_paths: paths, progress: cfg.progress.clone(), runtime, store, threads: 0, chunk: None, deadline: None });
         return;
