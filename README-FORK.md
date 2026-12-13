@@ -1,43 +1,51 @@
-# Regaliant 0.1.10 – Fork-Build mit zwei Grafik-Fixes
+# Regaliant 0.2.0-fork.rc1: fork build with a benchmark
 
-Inoffizieller Build von [Regaliant](https://github.com/SulphurS16/Regaliant) 0.1.10 aus dem Fork
-[MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). Er stammt **nicht** vom
-Regaliant-Autor. Fehler in diesem Build bitte im Fork melden, nicht beim Original.
+An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.2.0 from the fork
+[MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). It does **not** come from the
+Regaliant author. Please report problems with this build in the fork, not upstream.
 
-## Was ist anders als im offiziellen 0.1.10
+This is a release candidate: it has seen less play time than an official release.
 
-1. **Pinke Nebel und regenbogenfarbene Flächen behoben.** Der Port hat in manche
-   blockkomprimierten Texturen (Reflexions-Probes) uralte Daten aus wiederverwendetem
-   Grafikspeicher kopiert. Zu sehen war das als pinker Nebel und bunt rauschende beleuchtete
-   Flächen, z. B. am Kessel, an den bunten Fenstern und im Bossraum von 1-1.
-2. **Flimmern am Turm im Tutorial behoben (NVIDIA RTX 30 und älter).** Diese Karten bekommen jetzt
-   die vorsichtigere Shader-Übersetzung, die das Original bisher nur Karten ab der RTX 50, AMD und
-   Intel gab. RTX 40 und RTX 50 sind davon nicht betroffen.
+## What is different from the official 0.2.0
 
-Sonst ist alles wie im offiziellen 0.1.10.
+**A Benchmark page in the launcher.** It plays a fixed route through the game and writes the
+result to `user\benchmark\results.txt`. The page prepares what the run needs (a new game save
+for the route, a warm-up run so that shaders are ready) and lists the last runs.
+
+Each run's line holds the date, the build, the graphics card, the anti-aliasing as the PC
+settings name it (TAA, Off, or the upscaler with its Upscaling mode, and Frame Generation when
+it is on), the render size (with the output size while an upscaler fills in above it), the
+average frame rate, the 1% and 0.1% lows and the worst frame time. The benchmark uses your own
+graphics settings.
+
+![The Benchmark page](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/benchmark-tab.png)
+
+Everything else is as in the official 0.2.0.
+
+The fixes of the 0.1.11-fork release candidates (tower flicker on RTX 30 cards, DLSS upscaling,
+fog with upscalers) were made for the renderer 0.1.10 used. 0.2.0 draws the game with a new
+renderer, so they are not part of this build. They come back only if the same faults show up
+again with the new renderer. The 0.1.11-fork builds stay available under
+[Releases](https://github.com/MeaChrome/Regaliant/releases).
 
 ## Installation
 
-1. Das offizielle **Regaliant 0.1.10** muss installiert sein und laufen
+1. The official **Regaliant 0.2.0** must be installed and working
    ([Releases](https://github.com/SulphurS16/Regaliant/releases)).
-   Dieser Build enthält nur die zwei Programme, nicht den Ordner `upscalers`.
-2. Im Regaliant-Ordner `regaliant.exe` und `regaliant-launcher.exe` sichern, z. B. umbenennen.
-3. Die beiden Dateien aus diesem Zip in den Regaliant-Ordner kopieren und ersetzen.
-4. Mit einer **RTX 30 oder älter** bereitet der Launcher die Shader beim ersten Start einmal neu
-   vor, weil sich die Übersetzung geändert hat.
+   This build holds only the two programs, not the `upscalers` folder.
+2. In the Regaliant folder, keep a copy of `regaliant.exe` and `regaliant-launcher.exe`, for
+   example by renaming them.
+3. Copy the two files from this zip into the Regaliant folder and replace them.
 
-Zurück zum Original: die gesicherten Dateien wieder zurückkopieren.
+To go back to the official build, copy the saved files back.
 
-## Gut zu wissen
+## Good to know
 
-- Dieser Build ist ohne die profilgeführte Optimierung (PGO) des offiziellen Builds gebaut und
-  kann daher ein paar Prozent langsamer sein.
-- Bietet der Launcher ein Update auf eine neuere offizielle Version an, ersetzt das diesen Build.
-- **Noch offen:** ein seltenes Aufblitzen für ein Bild im Tunnel am Anfang von 1-1 und im Bossraum
-  (fehlende Schatten, kurz schwarzes Gras). Es kommt von der parallelen Befehlsaufzeichnung.
-  Wer es loswerden will, startet den Launcher mit `set DS_FORWARD_COPIES=0` (kostet spürbar fps).
+- This build is made without the profile-guided optimization (PGO) of the official build and
+  can be a few percent slower.
+- If the launcher offers an update to a newer official version, that update replaces this build.
 
-## Quelltext und Lizenz
+## Source and license
 
-Regaliant steht unter der GNU GPL Version 3 (`LICENSE`). Der Quelltext dieses Builds liegt im
-Fork unter dem gleichnamigen Tag. Das Zip enthält keine Dateien des Spiels.
+Regaliant is licensed under the GNU GPL version 3 (`LICENSE`). The source of this build is in
+the fork under the tag of the same name. The zip holds no files of the game.
