@@ -330,6 +330,9 @@ pub struct Spec {
     /// EXEC and enabling all lanes) must find lanes EXEC masked off earlier.
     /// It costs time where lanes would have skipped a region alone.
     pub lane_votes: bool,
+    /// With `lane_votes`: only the EXEC and VCC branches that skip cross-lane reads
+    /// ([`vote_branches`]) are decided for the subgroup, the others per invocation.
+    pub narrow_votes: bool,
     /// Compute: no lockstep (and wave-mask) mode although cross-lane
     /// operations sit in code the invocations may not all run, for programs
     /// whose such reads are waterfall loops (v_readfirstlane: each 32-lane
@@ -567,6 +570,7 @@ impl std::hash::Hash for Spec {
         }
         self.per_lane.hash(state);
         self.lane_votes.hash(state);
+        self.narrow_votes.hash(state);
         if self.lockstep_off {
             0x4C4F_4646u32.hash(state);
         }
@@ -1042,6 +1046,9 @@ pub(crate) struct T<'a> {
     /// Inside a lane guard (`emit_block_body`): this lane is active, so
     /// register writes need no select and `active` is true.
     pub lane_guard: bool,
+    /// `Spec::lane_votes` with `Spec::narrow_votes`: the EXEC and VCC branches
+    /// decided for the subgroup, the others per invocation. None: all of them.
+    pub vote_branches: Option<BTreeSet<u32>>,
     /// Lane-dependent branches decided without a vote (`masked_skip`).
     pub masked_skips: u32,
     /// Inside a lane guard, for the current block only (values made in a
@@ -2790,6 +2797,7 @@ pub fn translate(code: &[Inst], plan: &Plan, spec: &Spec) -> R<Output> {
         lds_state: 0,
         lane_guard: false,
         masked_skips: 0,
+        vote_branches: if spec.lane_votes && spec.narrow_votes { Some(vote_branches(code)) } else { None },
         vcache: HashMap::default(),
         bitcasts: HashMap::default(),
         vcache_block: None,
@@ -3637,7 +3645,9 @@ fn branch_cond(tr: &mut T, ins: &Inst, before: &[Inst]) -> R<Option<Word>> {
             // masked off. Decided per invocation, it left the region and the
             // reads found no value (the froxel fog's light-mask unions took
             // garbage at the volume's right edge, whose lanes skip the work).
-            let zero = if tr.spec.lane_votes { tr.subgroup_all(zero)? } else { zero };
+            // (Narrow votes: only branches whose skipped code holds such reads, `vote_branches`.)
+            let vote = tr.spec.lane_votes && tr.vote_branches.as_ref().is_none_or(|v| v.contains(&ins.pc));
+            let zero = if vote { tr.subgroup_all(zero)? } else { zero };
             Some(if name.ends_with('z') && !name.ends_with("nz") { zero } else { e(tr.b.logical_not(bt, None, zero))? })
         }
         _ => {
@@ -3645,6 +3655,34 @@ fn branch_cond(tr: &mut T, ins: &Inst, before: &[Inst]) -> R<Option<Word>> {
             Some(tr.bool_c(false))
         }
     })
+}
+
+/// The EXEC and VCC branches a lane taking them would leave cross-lane reads by: a forward
+/// branch whose skipped code holds a cross-lane operation ([`crate::cross_lane`]), and a branch
+/// in a loop (between a backward branch and its target) that leaves the loop or turns back,
+/// when the loop holds one. Only these need the subgroup's vote (`Spec::lane_votes`): elsewhere
+/// a lane that skips code alone is not read by others there, and rejoins them after it.
+pub fn vote_branches(code: &[Inst]) -> BTreeSet<u32> {
+    let cross: Vec<u32> = code.iter().filter(|i| crate::cross_lane(i)).map(|i| i.pc).collect();
+    let holds = |lo: u32, hi: u32| cross.iter().any(|&c| lo <= c && c < hi);
+    let loops: Vec<(u32, u32)> = code.iter().filter_map(|i| i.branch_target().filter(|&t| t <= i.pc).map(|t| (t, i.pc + 4))).collect();
+    let mut out = BTreeSet::new();
+    for i in code {
+        let Some(t) = i.branch_target() else { continue };
+        if !matches!(i.name(), Some("s_cbranch_execz" | "s_cbranch_execnz" | "s_cbranch_vccz" | "s_cbranch_vccnz")) {
+            continue;
+        }
+        let mut need = if t > i.pc { holds(i.pc + 4, t) } else { holds(t, i.pc + 4) };
+        for &(a, b) in &loops {
+            if a <= i.pc && i.pc < b && (t >= b || t < a) && holds(a, b) {
+                need = true;
+            }
+        }
+        if need {
+            out.insert(i.pc);
+        }
+    }
+    out
 }
 
 /// Starts of the sync blocks of a compute program outside lockstep mode:
@@ -4529,6 +4567,7 @@ impl Spec {
             early_ok,
             per_lane,
             lane_votes,
+            narrow_votes,
             lockstep_off,
             sg_waves,
             sg_appends,
@@ -4586,6 +4625,7 @@ impl Spec {
             *marks_part,
             *marks_held,
             *pt_linear,
+            *narrow_votes,
         ];
         let mask: u64 = flags.iter().enumerate().fold(0, |m, (i, &f)| m | (f as u64) << i);
         let opt = |o: Option<String>| o.unwrap_or_else(|| "-".into());
@@ -4844,6 +4884,7 @@ impl Spec {
             gpu_loads,
             gpu_res,
             pt_linear: f(31),
+            narrow_votes: f(32),
             outlier,
         })
     }
@@ -4896,6 +4937,7 @@ mod tests {
         s.early_ok = b();
         s.per_lane = b();
         s.lane_votes = b();
+        s.narrow_votes = b();
         s.lockstep_off = b();
         s.sg_waves = b();
         s.sg_appends = b();
@@ -4985,6 +5027,7 @@ mod tests {
             early_ok: false,
             per_lane: false,
             lane_votes: false,
+            narrow_votes: false,
             lockstep_off: false,
             sg_waves: false,
             sg_appends: false,

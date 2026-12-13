@@ -2160,6 +2160,7 @@ fn cs_spec(addr: u64, rsrc2: u32, local: [u32; 3], wave64: bool, code_hash: u64)
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         sg_appends: false,
@@ -2284,22 +2285,31 @@ const SG_WAVE_PROGRAMS: &[(u64, &str)] = &[
 pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
     spec.per_lane = false;
     spec.lane_votes = false;
+    spec.narrow_votes = false;
     if super::tune::per_lane() != 0 && per_lane_program(code_hash) && !plain_modes() {
         let votes = lane_votes_program(code_hash);
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
     }
     if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_plain_wanted() && pre_ada_plain_program(code_hash) {
-        // Plain. `DS_PRE_ADA_MODE=votes` (diagnosis): per lane with its EXEC branches decided per
-        // subgroup (`Spec::lane_votes`) instead, for its light-mask unions (`s_orn2_saveexec`
+        // Per lane with the EXEC and VCC branches that skip cross-lane reads decided per subgroup
+        // (`Spec::lane_votes`, `Spec::narrow_votes`): its light-mask unions (`s_orn2_saveexec`
         // enabling every lane, then DPP rows, v_permlanex16, v_readlane of lanes 31 and 63) and
-        // screen-space differences (DPP quad_perm, row_ror 8) that read lanes which skipped a
-        // region: on the RTX 3090 that left less flicker at the tower, not none (2026-12-12).
-        if pre_ada_mode_votes() {
-            spec.lane_votes = true;
-        } else {
-            spec.per_lane = false;
-            spec.lane_votes = false;
+        // screen-space differences (DPP quad_perm, row_ror 8) read lanes that skipped a region;
+        // decided per invocation those had left and the reads found no value (undefined in
+        // Vulkan: an RTX 40 read what the wave needed, an RTX 3090 not; the tower flickered).
+        // `DS_PRE_ADA_MODE=wide`: every EXEC and VCC branch voted on (looked the same at the
+        // tower, ~1 fps on the benchmark route); `=plain`: the plain mode (~1.3 fps).
+        match pre_ada_mode() {
+            PreAdaMode::Plain => {
+                spec.per_lane = false;
+                spec.lane_votes = false;
+            }
+            PreAdaMode::Wide => spec.lane_votes = true,
+            PreAdaMode::Narrow => {
+                spec.lane_votes = true;
+                spec.narrow_votes = true;
+            }
         }
     }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
@@ -2344,9 +2354,21 @@ fn pre_ada_plain_wanted() -> bool {
     !*OFF.get_or_init(|| std::env::var("DS_PRE_ADA_PLAIN").ok().as_deref() == Some("0"))
 }
 
-fn pre_ada_mode_votes() -> bool {
-    static VOTES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VOTES.get_or_init(|| std::env::var("DS_PRE_ADA_MODE").ok().as_deref() == Some("votes"))
+#[derive(Clone, Copy)]
+enum PreAdaMode {
+    Narrow,
+    Wide,
+    Plain,
+}
+
+/// `DS_PRE_ADA_MODE` (boot): how PRE_ADA_PLAIN_PROGRAMS are translated there (see `apply_modes`).
+fn pre_ada_mode() -> PreAdaMode {
+    static MODE: std::sync::OnceLock<PreAdaMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("DS_PRE_ADA_MODE").ok().as_deref() {
+        Some("wide" | "votes") => PreAdaMode::Wide,
+        Some("plain") => PreAdaMode::Plain,
+        _ => PreAdaMode::Narrow,
+    })
 }
 
 /// Program hashes found in PRE_ADA_PLAIN_PROGRAMS.
@@ -2862,6 +2884,7 @@ fn ps_spec(addr: u64, rsrc2: u32, ctx: &dyn Fn(u32) -> u32) -> Spec {
         early_ok: early_ok(ctx),
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         sg_appends: false,
@@ -3227,6 +3250,7 @@ fn ngg_spec(addr: u64, rsrc2: u32, stages: u32, insts: &[rdna::Inst]) -> Spec {
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         sg_appends: false,
@@ -4349,6 +4373,7 @@ pub(crate) fn vertex_spec(addr: u64, user_sgprs: u16, wave64: bool, base_instanc
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         sg_appends: false,
@@ -4410,6 +4435,7 @@ pub(crate) fn pixel_spec(addr: u64, user_sgprs: u16, wave64: bool, ps_input_addr
         early_ok,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         sg_appends: false,
@@ -4489,6 +4515,7 @@ pub(crate) fn compute_spec(addr: u64, code_hash: u64, rsrc2: u32, local: [u32; 3
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         sg_appends: false,
