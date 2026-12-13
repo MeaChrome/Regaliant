@@ -1627,10 +1627,59 @@ fn bench_header() -> String {
     h
 }
 
+/// The anti-aliasing the run used, as the PC settings name it: TAA, Off, or the upscaler with its
+/// Upscaling mode, and Frame Generation when it is on (results.txt).
+fn bench_aa() -> String {
+    const MODES: [&str; 5] = ["Native AA", "Quality", "Balanced", "Performance", "Ultra Performance"];
+    let (name, on) = if crate::main_renderer() {
+        use crate::gpu::upscale::Kind;
+        let n = match crate::gpu::upscale::choice() {
+            Kind::Dlss => "DLSS",
+            Kind::Fsr => "FSR",
+            Kind::Xess => "XeSS",
+            Kind::Off => "TAA",
+        };
+        (n, crate::gpu::upscale::active())
+    } else {
+        use crate::native_rt::upscale::Choice;
+        let n = match crate::native_rt::upscale::choice() {
+            Choice::Dlss => "DLSS",
+            Choice::Fsr => "FSR",
+            Choice::Xess => "XeSS",
+            Choice::Off => "TAA",
+        };
+        (n, crate::native_rt::upscale::active())
+    };
+    let mut aa = if on {
+        let mode = crate::pcsettings::store::value("Setting_PC_UpscaleMode").unwrap_or(1) as usize;
+        format!("{name} {}", MODES.get(mode).copied().unwrap_or("?"))
+    } else if crate::pcsettings::store::value("Setting_PC_AntiAliasing") == Some(crate::pcsettings::AA_OFF) {
+        "Off".into()
+    } else {
+        "TAA".into()
+    };
+    let fg = crate::pcsettings::store::value("Setting_PC_FrameGeneration").unwrap_or(0);
+    if fg > 0 && !crate::main_renderer() {
+        aa.push_str(&format!(" + FG {}x", fg + 1));
+    }
+    aa
+}
+
+/// The render size and, while an upscaler fills in above it, the output size (results.txt).
+fn bench_render() -> String {
+    let (rw, rh) = crate::dispmode::render_size();
+    match crate::dispmode::upscale_output().filter(|&o| o != (rw, rh)) {
+        Some((ow, oh)) => format!("{rw}x{rh} -> {ow}x{oh}"),
+        None => format!("{rw}x{rh}"),
+    }
+}
+
 /// The version and GPU for results.txt's line.
 fn bench_label() -> String {
     let gpu = crate::gpu::vk::try_ctx().map_or_else(|| "unknown GPU".to_string(), |c| c.device_name.to_string());
-    format!("Regaliant {} (fork) | {gpu}", env!("REGALIANT_VERSION"))
+    let tag = env!("FORK_TAG");
+    let version = if tag.is_empty() { format!("Regaliant {}", env!("REGALIANT_VERSION")) } else { format!("Regaliant {}", tag.trim_start_matches('v')) };
+    format!("{version} | {gpu} | {} | {}", bench_aa(), bench_render())
 }
 
 /// "w-l" as (world, level).

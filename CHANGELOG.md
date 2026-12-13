@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0-fork.rc1 (fork)
+
+- Based on the official 0.2.0.
+- The launcher has a Benchmark page. It plays a fixed route, prepares what the run needs (a new
+  game save, a warm-up run) and lists the last runs from `user\benchmark\results.txt`.
+- Each result line names the anti-aliasing (TAA, Off, or the upscaler with its Upscaling mode,
+  and Frame Generation when it is on) and the render size, with the output size while an
+  upscaler fills in above it.
+- The 0.1.11-fork fixes were made for the renderer of 0.1.10 and are not part of this build.
+
 ## 0.2.0
 
 - The native renderer, made for PC graphics cards, now draws the game. The old renderer

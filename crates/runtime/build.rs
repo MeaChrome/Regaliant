@@ -16,6 +16,12 @@ fn main() {
         .and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("version = \"").and_then(|v| v.strip_suffix('"'))))
         .expect("[workspace.package] version");
     println!("cargo:rustc-env=REGALIANT_VERSION={version}");
+    // The fork's release tag (.github/fork-tag, MeaChrome/Regaliant), empty without one:
+    // `FORK_TAG`, the benchmark's results line.
+    let tag = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/fork-tag");
+    println!("cargo:rerun-if-changed={}", tag.display());
+    let tag = std::fs::read_to_string(&tag).map(|t| t.trim().to_string()).unwrap_or_default();
+    println!("cargo:rustc-env=FORK_TAG={tag}");
     // Keep bottom-up allocations (heaps, stacks) in the low 4 GiB so the guest
     // address range (16 GiB .. 8 TiB) can be reserved at startup. Image ASLR stays on.
     println!("cargo:rustc-link-arg-bins=/HIGHENTROPYVA:NO");
