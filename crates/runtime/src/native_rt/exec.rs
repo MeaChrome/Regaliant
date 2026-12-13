@@ -26052,6 +26052,7 @@ fn run(rx: Receiver<Msg>) {
         // memory from this device's budget.)
         crate::perfhud::set_device(unsafe { g.instance.get_physical_device_properties(g.pdev) }.vendor_id, g.device_uuid);
         let _ = super::BUDGET.set(g.budget());
+        let _ = super::GPU_NAME.set(g.name.clone());
         crate::info!("native exec: the Vulkan devices: {}; the executor's: {}; the wave as one subgroup (NATIVE-DESIGN.md 10): {}", g.devices, g.name, if ::native::gpu::WAVE_SG.load(Ordering::Relaxed) { "on" } else { "off" });
         // (Its pipelines, translations and kept variants in `native_cache()`: a checkout's
         // local-data, a player's shaders folder, where the launcher's preparation makes them.
