@@ -114,12 +114,26 @@ pub extern "sysv64" fn hook(regs: *const u64, _arg: u32) {
     let r = |i: usize| unsafe { *regs.add(i) };
     let (rdx, rsi, rdi) = (r(2) as u32, r(6), r(7));
     let base = crate::pcsettings::convar::base();
-    let Some(j) = (unsafe { compute(base, rdi, rsi, rdx) }) else { return };
+    let Some(mut j) = (unsafe { compute(base, rdi, rsi, rdx) }) else { return };
     // Only the camera's projection: a scale of half a pixel in clip space (other systems call
     // the same function with 16 phases and world-space scales).
     let main = j.scale.0 > 0.0 && j.scale.0 < 0.01 && j.scale.1 > 0.0 && j.scale.1 < 0.01;
     if !main {
         return;
+    }
+    // While an upscaler upscales, more phases than the title's (`upscale::jitter_phases`): its
+    // edx (the phase count) as the function then reads it. The trampoline restores the general
+    // registers from `regs` (`patch::hook`), so the title's projection and the upscaler's
+    // jitter take the same point.
+    if let Some(n) = crate::gpu::upscale::jitter_phases().filter(|&n| n != j.phases) {
+        // SAFETY: `regs` is the trampoline's saved register block, restored after the handler.
+        unsafe { *(regs as *mut u64).add(2) = (r(2) & !0xffff_ffff) | n as u64 };
+        match unsafe { compute(base, rdi, rsi, n) } {
+            Some(k) => j = k,
+            None => return,
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| crate::info!("jitter: {n} phases for the camera while the upscaler upscales (the title's {rdx})"));
     }
     if CAMDUMP_LEFT.load(Ordering::Relaxed) != 0 {
         camdump_once(rdi, rsi, j.frame);

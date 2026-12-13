@@ -791,6 +791,7 @@ impl Inputs {
 /// scaling draw (layouts: as each `Tex` says - the caller's barriers).
 /// Returns false when it cannot run (then the game's own draw runs).
 pub fn record(cmd: vk::CommandBuffer, inp: &Inputs) -> bool {
+    LAST_RATIO.store((inp.ratio() * 1000.0) as u32, Relaxed);
     let reset = SWITCHED.swap(false, Relaxed);
     match choice() {
         Kind::Xess if ready(Kind::Xess) => xess_record(cmd, inp, reset),
@@ -798,6 +799,27 @@ pub fn record(cmd: vk::CommandBuffer, inp: &Inputs) -> bool {
         Kind::Fsr if ready(Kind::Fsr) => fsr_record(cmd, inp, reset),
         _ => false,
     }
+}
+
+/// The output over render size of the last replacement, x1000 (`jitter_phases`).
+static LAST_RATIO: AtomicU32 = AtomicU32::new(1000);
+
+/// The jitter phases the title's camera takes while an upscaler upscales (`jitter::hook`): the
+/// title passes 8, enough for its TAA at the render size; upscaling wants 8 * ratio^2 (AMD's and
+/// NVIDIA's guidance: 18 at 1.5x, 32 at 2x), at most the 47 points of the title's Halton table.
+/// With 8, DLSS upscaling left fine detail flickering and fog flat (FSR and XeSS fared better).
+/// None: the title's own count (its TAA, DLAA, native AA). `DS_JITTER_PHASES=<n>`: n while an
+/// upscaler runs (0: the title's).
+pub fn jitter_phases() -> Option<u32> {
+    if !active() {
+        return None;
+    }
+    static FORCED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    if let Some(n) = *FORCED.get_or_init(|| std::env::var("DS_JITTER_PHASES").ok().and_then(|v| v.trim().parse().ok())) {
+        return (n > 0).then_some(n.min(47));
+    }
+    let r = LAST_RATIO.load(Relaxed) as f32 / 1000.0;
+    (r > 1.05).then(|| ((8.0 * r * r).ceil() as u32).clamp(8, 47))
 }
 
 /// The title's TAA's reactive mask goes to the upscaler (`Inputs::reactive`; `DS_UPSCALE_REACTIVE=0`:
