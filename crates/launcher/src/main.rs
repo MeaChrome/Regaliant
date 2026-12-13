@@ -4,6 +4,7 @@
 //!   executable and libraries, the data folders); what this PC brings; safe mode for one start.
 //! - Shaders: the game's shaders prepared ahead, with progress (the first Play prepares them
 //!   unless that is turned off).
+//! - Benchmark: the game's benchmark run from here, its latest results listed (`benchmark`).
 //! - Saves: the save folder, the backups the game makes and their restore, the PS5 import folder.
 //! - Play / Reset settings / Open logs / Join the Discord (the community's invite in the
 //!   browser). When the game stops with an error, its last error lines and its log folder are
@@ -14,6 +15,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod benchmark;
 mod cachemove;
 mod display;
 mod dlss;
@@ -90,6 +92,7 @@ pub struct App {
     /// NVIDIA's DLSS file's row on the Display page (`dlss`).
     pub dlss: dlss::Row,
     pub update: update::Page,
+    pub benchmark: benchmark::Page,
     /// The game's process id while it runs.
     pub running: Option<u32>,
     /// The folder of prepared shaders and logs being moved (the Shaders page's Move).
@@ -424,6 +427,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 200..=299 => shaders::command(app, id, code),
                 300..=399 => saves::command(app, id, code),
                 400..=499 => display::command(app, id, code),
+                500..=599 => benchmark::command(app, id),
                 _ => {}
             })
             .is_some()
@@ -467,6 +471,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_GAME_EXIT => {
             handle_exit(hwnd, wp);
+            true
+        }
+        // (Came while a dialog held the app: posted again shortly, not lost.)
+        benchmark::WM_BENCH_EXIT => {
+            if with_app(|app| benchmark::exited(app, wp as u32 as i32)).is_none() {
+                let h = hwnd as usize;
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    unsafe { PostMessageW(h as HWND, benchmark::WM_BENCH_EXIT, wp, 0) };
+                });
+            }
             true
         }
         WM_DPICHANGED => {
@@ -599,7 +614,7 @@ fn main() {
             paths,
             launch,
             tabs: std::ptr::null_mut(),
-            pages: vec![Vec::new(); 4],
+            pages: vec![Vec::new(); 5],
             page: 0,
             status: std::ptr::null_mut(),
             play: std::ptr::null_mut(),
@@ -609,6 +624,7 @@ fn main() {
             saves: saves::Page::default(),
             dlss: dlss::Row::default(),
             update: update::Page::default(),
+            benchmark: benchmark::Page::default(),
             running: None,
             cachemove: None,
         };
@@ -616,7 +632,7 @@ fn main() {
         let rt = (12, 10, 756, 30);
         let tabs = b.add("SysTabControl32", "", WS_TABSTOP | WS_CLIPSIBLINGS, 0, rt, ID_TABS);
         app.tabs = app.put(usize::MAX, tabs, rt);
-        for (i, t) in ["Game", "Display", "Shaders", "Saves"].iter().enumerate() {
+        for (i, t) in ["Game", "Display", "Shaders", "Saves", "Benchmark"].iter().enumerate() {
             let mut w = wide(t);
             let item = TCITEMW { mask: TCIF_TEXT, pszText: w.as_mut_ptr(), ..Default::default() };
             SendMessageW(tabs, TCM_INSERTITEMW, i, &item as *const _ as LPARAM);
@@ -641,7 +657,8 @@ fn main() {
         display::build(&mut app);
         shaders::build(&mut app);
         update::build(&mut app);
-        let first = arg("--page").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(3);
+        benchmark::build(&mut app);
+        let first = arg("--page").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(4);
         SendMessageW(app.tabs, TCM_SETCURSEL, first, 0);
         app.show_page(first);
         app.update_play();
@@ -677,7 +694,7 @@ fn main() {
             with_app(update::after_start);
         }
         if let Some(file) = shot {
-            for n in 0..4 {
+            for n in 0..5 {
                 with_app(|app| {
                     SendMessageW(app.tabs, TCM_SETCURSEL, n, 0);
                     app.show_page(n);
