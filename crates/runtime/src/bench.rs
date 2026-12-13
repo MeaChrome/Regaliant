@@ -174,7 +174,8 @@ pub fn report(marks: &Marks, header: &str, label: &str, dir: &std::path::Path) -
     let path = dir.join(format!("{}.txt", crate::utc_stamp()));
     std::fs::write(&path, &txt)?;
     std::fs::write(path.with_extension("csv"), csv)?;
-    // One line a run: `<local time> | <version> | <GPU> | <fps> | 1% low | 0.1% low | worst | <report>`.
+    // One line a run: `<local time> | <version> | <GPU> | <anti-aliasing> | <render size> | <fps> |
+    // 1% low | 0.1% low | worst | <report>` (the label `prepplay::bench_label` gives the middle).
     if std::env::var("DS_BENCH_WARMUP").ok().as_deref() != Some("1") {
         if let Some(sum) = summary {
             use std::io::Write;

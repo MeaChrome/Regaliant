@@ -1627,12 +1627,45 @@ fn bench_header() -> String {
     h
 }
 
+/// The anti-aliasing the run used, as the PC settings name it: TAA, Off, or the upscaler with its
+/// Upscaling mode (results.txt).
+fn bench_aa() -> String {
+    use crate::gpu::upscale::Kind;
+    if crate::gpu::upscale::active() {
+        let name = match crate::gpu::upscale::choice() {
+            Kind::Dlss => "DLSS",
+            Kind::Fsr => "FSR",
+            Kind::Xess => "XeSS",
+            Kind::Off => "TAA",
+        };
+        let f = crate::dispmode::UPSCALE_FACTOR.load(std::sync::atomic::Ordering::Relaxed);
+        let mode = match f {
+            ..=110 => "Native AA",
+            ..=160 => "Quality",
+            ..=185 => "Balanced",
+            ..=250 => "Performance",
+            _ => "Ultra Performance",
+        };
+        return format!("{name} {mode}");
+    }
+    if crate::pcsettings::store::raw_value("Setting_PC_AntiAliasing") == Some(crate::pcsettings::AA_OFF) { "Off".into() } else { "TAA".into() }
+}
+
+/// The render size and, while an upscaler fills in above it, the output size (results.txt).
+fn bench_render() -> String {
+    let (rw, rh) = crate::dispmode::render_size();
+    match crate::dispmode::upscale_output().filter(|&(ow, oh)| crate::gpu::upscale::active() && (ow, oh) != (rw, rh)) {
+        Some((ow, oh)) => format!("{rw}x{rh} -> {ow}x{oh}"),
+        None => format!("{rw}x{rh}"),
+    }
+}
+
 /// The version and GPU for results.txt's line.
 fn bench_label() -> String {
     let gpu = crate::gpu::vk::try_ctx().map_or_else(|| "unknown GPU".to_string(), |c| c.device_name.to_string());
     let tag = env!("FORK_TAG");
     let version = if tag.is_empty() { format!("Regaliant {}", env!("REGALIANT_VERSION")) } else { format!("Regaliant {}", tag.trim_start_matches('v')) };
-    format!("{version} | {gpu}")
+    format!("{version} | {gpu} | {} | {}", bench_aa(), bench_render())
 }
 
 /// "w-l" as (world, level).

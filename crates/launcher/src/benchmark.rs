@@ -116,15 +116,7 @@ pub fn build(app: &mut App) {
             r,
         );
         let r = (16, 212, 748, 296);
-        let cols = [
-            ("Date", 112),
-            ("Version", 175),
-            ("GPU", 175),
-            ("FPS", 60),
-            ("1% low", 64),
-            ("0.1% low", 70),
-            ("Worst", 76),
-        ];
+        let cols = [("Date", 100), ("Version", 105), ("GPU", 85), ("AA", 120), ("Render", 135), ("FPS", 42), ("1% low", 48), ("0.1% low", 55), ("Worst", 55)];
         app.benchmark.list = app.put(4, ui::list_view(&b, r, ID_LIST, &cols), r) as usize;
     }
     refresh(app);
@@ -144,14 +136,19 @@ pub fn refresh(app: &App) {
         let f: Vec<&str> = line.split(" | ").map(str::trim).collect();
         let at = |i: usize| f.get(i).copied().unwrap_or("").to_string();
         let strip = |s: String, p: &str| s.strip_prefix(p).map(str::to_string).unwrap_or(s);
+        // (Lines before 2026-12-13 had no anti-aliasing and render size: 8 fields, not 10.)
+        let (aa, render, k) = if f.len() >= 10 { (at(3), at(4).replace(" -> ", "\u{2192}"), 5) } else { ("-".to_string(), "-".to_string(), 3) };
+        let gpu = ["NVIDIA GeForce ", "AMD Radeon ", "Intel(R) Arc(TM) ", "Intel Arc "].iter().fold(at(2), |g, p| strip(g, *p));
         let cells = [
             at(0),
-            at(1),
-            at(2),
-            at(3).trim_end_matches(" fps").to_string(),
-            strip(at(4), "1% low "),
-            strip(at(5), "0.1% low "),
-            strip(at(6), "worst "),
+            strip(at(1), "Regaliant "),
+            gpu,
+            aa,
+            render,
+            at(k).trim_end_matches(" fps").to_string(),
+            strip(at(k + 1), "1% low "),
+            strip(at(k + 2), "0.1% low "),
+            strip(at(k + 3), "worst "),
         ];
         unsafe { ui::lv_add(l, &cells) };
     }
