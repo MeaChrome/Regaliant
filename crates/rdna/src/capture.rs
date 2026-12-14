@@ -134,6 +134,7 @@ fn translate_one(shader_dir: &std::path::Path, addr: u64, u: &Use) -> Result<Out
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,

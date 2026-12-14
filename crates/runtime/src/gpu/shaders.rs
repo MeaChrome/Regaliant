@@ -2160,6 +2160,7 @@ fn cs_spec(addr: u64, rsrc2: u32, local: [u32; 3], wave64: bool, code_hash: u64)
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,
@@ -2291,10 +2292,31 @@ const SG_WAVE_PROGRAMS: &[(u64, &str)] = &[
 pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
     spec.per_lane = false;
     spec.lane_votes = false;
+    spec.narrow_votes = false;
     if super::tune::per_lane() != 0 && per_lane_program(code_hash) && !plain_modes() {
         let votes = lane_votes_program(code_hash);
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
+    }
+    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) {
+        // Per lane with the EXEC and VCC branches that skip cross-lane reads decided per subgroup
+        // (`Spec::lane_votes`): their light-mask unions (`s_orn2_saveexec` enabling every lane,
+        // then DPP rows, v_permlanex16, v_readlane of lanes 31 and 63) and screen-space
+        // differences (DPP quad_perm, row_ror 8) read lanes that skipped a region; decided per
+        // invocation those had left and the reads found no value (undefined in Vulkan: an RTX 40
+        // read what the wave needed, an RTX 3090 not: the tower flickered, right-hand edges of
+        // characters and objects were stepped, the castle wall flickered). The tower's pass with
+        // the votes narrowed to the branches over such reads (`Spec::narrow_votes`), the others
+        // every branch voted (narrowed there, whole textures flickered see-through).
+        let narrow = pre_ada_narrow(code_hash) == Some(true);
+        spec.lane_votes = true;
+        spec.narrow_votes = narrow;
+        static SAID: parking_lot::Mutex<Vec<u64>> = parking_lot::Mutex::new(Vec::new());
+        let mut said = SAID.lock();
+        if !said.contains(&code_hash) {
+            said.push(code_hash);
+            crate::info!("shader {code_hash:016x}: a tiled lighting pass per lane with {} lane votes (an NVIDIA design before the RTX 40 series)", if narrow { "narrow" } else { "every branch's" });
+        }
     }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
     spec.sg_waves = sg_wave_program(code_hash) && !plain_modes();
@@ -2320,6 +2342,35 @@ fn plain_modes() -> bool {
         _ => None,
     });
     forced.unwrap_or_else(|| !super::vk::subgroup_modes_checked())
+}
+
+/// PER_LANE_PROGRAMS entries translated with narrow lane votes on NVIDIA designs before the RTX
+/// 40 series (`vk::nvidia_pre_ada`, `apply_modes`), by the same FNV-1a of their words. The tiled
+/// lighting pass cs 0x10088ab600 per lane drew the tutorial's tower with a flickering edge on an
+/// RTX 3090; the other passes per lane drew it right (each tried plain alone, 2026-12-12). Its
+/// earlier remedies cost more on the benchmark route: every program plain, maximal
+/// reconvergence and NaN preservation on the RTX 30 series ~5%, this pass plain ~2.6%, every
+/// EXEC and VCC branch voted on ~2.1%; narrow votes ~1.4%.
+// (2026-12-14: the other tiled passes per lane too. With every program in the portable modes the
+// right-hand edges of characters and objects, and the castle wall's flicker, were clean on an
+// RTX 3090 as well.)
+// Narrow votes on the three others made whole textures flicker see-through (the tower, the
+// stairs near it); every branch voted drew them right. (id, narrow votes)
+const PRE_ADA_VOTE_PROGRAMS: &[(u64, bool)] = &[(0xb65e_e39a_31c6_fa92, true), (0xbf04_60d4_7979_f8d3, false), (0x61c6_38df_4c69_edb5, false), (0xa91a_ab21_188b_3a2a, false)];
+
+/// Program hashes found in PRE_ADA_VOTE_PROGRAMS, by the list's order.
+static PRE_ADA_VOTE_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn pre_ada_vote_program(code_hash: u64) -> bool {
+    pre_ada_narrow(code_hash).is_some()
+}
+
+/// Whether a PRE_ADA_VOTE_PROGRAMS program takes narrow votes (else every branch voted).
+fn pre_ada_narrow(code_hash: u64) -> Option<bool> {
+    if code_hash == 0 {
+        return None;
+    }
+    PRE_ADA_VOTE_HASHES.iter().zip(PRE_ADA_VOTE_PROGRAMS).find(|(h, _)| h.load(std::sync::atomic::Ordering::Relaxed) == code_hash).map(|(_, p)| p.1)
 }
 
 /// Program hashes found in SG_WAVE_PROGRAMS.
@@ -2438,6 +2489,9 @@ fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
         }
     }
     let Some(&(_, what, votes)) = PER_LANE_PROGRAMS.iter().find(|p| p.0 == id) else { return };
+    if let Some(i) = PRE_ADA_VOTE_PROGRAMS.iter().position(|p| p.0 == id) {
+        PRE_ADA_VOTE_HASHES[i].store(hash, std::sync::atomic::Ordering::Relaxed);
+    }
     if per_lane_program(hash) {
         return;
     }
@@ -2803,6 +2857,7 @@ fn ps_spec(addr: u64, rsrc2: u32, ctx: &dyn Fn(u32) -> u32) -> Spec {
         early_ok: early_ok(ctx),
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,
@@ -3175,6 +3230,7 @@ fn ngg_spec(addr: u64, rsrc2: u32, stages: u32, insts: &[rdna::Inst]) -> Spec {
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,
@@ -4304,6 +4360,7 @@ pub(crate) fn vertex_spec(addr: u64, user_sgprs: u16, wave64: bool, base_instanc
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,
@@ -4372,6 +4429,7 @@ pub(crate) fn pixel_spec(addr: u64, user_sgprs: u16, wave64: bool, ps_input_addr
         early_ok,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,
@@ -4458,6 +4516,7 @@ pub(crate) fn compute_spec(addr: u64, code_hash: u64, rsrc2: u32, local: [u32; 3
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,

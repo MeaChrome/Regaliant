@@ -1773,6 +1773,9 @@ pub struct Decl {
     /// back together at each structured merge, which Vulkan promises only to such a module. On the
     /// designs not checked (`DS_NATIVE_MAX_RECONV=1` / `0` forces it).
     pub max_reconv: bool,
+    /// An NVIDIA design before the RTX 40 series (device ids below 0x2680): one tiled lighting
+    /// pass takes narrow lane votes there (`gpu::shaders::apply_modes` in the runtime).
+    pub pre_ada: bool,
     /// The float widths every module declares `SignedZeroInfNanPreserve` for, of those it uses and
     /// the device allows (bit 0: 16, bit 1: 32, bit 2: 64): without it a compiler may take no
     /// value for a NaN or an infinity, where the title's code makes and tests them. On the designs
@@ -1807,7 +1810,7 @@ pub fn decl() -> &'static Decl {
             unsafe { instance.destroy_instance(None) };
             d
         })();
-        made.unwrap_or_else(|e| Decl { checked: false, max_reconv: false, nan_widths: 0, said: format!("no device to decide by ({e}): the portable modes") })
+        made.unwrap_or_else(|e| Decl { checked: false, max_reconv: false, pre_ada: false, nan_widths: 0, said: format!("no device to decide by ({e}): the portable modes") })
     })
 }
 
@@ -1858,7 +1861,8 @@ fn decide(instance: &ash::Instance, p: vk::PhysicalDevice) -> Decl {
         if checked { "the lane modes by program" } else { "the portable modes" },
         if max_reconv { "declared" } else { "not declared" },
     );
-    Decl { checked, max_reconv, nan_widths, said }
+    let pre_ada = pr.vendor_id == 0x10de && pr.device_id < 0x2680;
+    Decl { checked, max_reconv, pre_ada, nan_widths, said }
 }
 
 /// What an upscaler's SDK asks of the instance and the device beyond native's own (DLSS through
