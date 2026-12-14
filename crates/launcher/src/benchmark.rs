@@ -223,6 +223,9 @@ fn launch(app: &mut App) {
     match step {
         Step::NewGame => {
             cmd.arg("--prepare-play").arg("newgame");
+            // (Main's renderer: the new game is played without a window, and the native
+            // renderer cannot run without one. The save it leaves is the same.)
+            cmd.env("DS_RENDERER", "main");
             note(
                 app,
                 "Playing a new game for the save the route starts from (a few minutes, no window)...",
