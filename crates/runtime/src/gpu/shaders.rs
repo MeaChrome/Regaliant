@@ -2300,11 +2300,11 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
     }
     if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) {
         // (TEMPORARY test switch, removed before the release: `DS_TILED_MODES=<hash>=<m>,...`,
-        // m: n narrow votes (the default), w every branch voted, p plain (not per lane), o as before.)
+        // m: n narrow votes, w every branch voted (the defaults by PRE_ADA_VOTE_PROGRAMS), p plain (not per lane), o as before.)
         let mode = std::env::var("DS_TILED_MODES").ok().and_then(|v| v.split(',').find_map(|e| {
             let (h, m) = e.split_once('=')?;
             (u64::from_str_radix(h.trim(), 16).ok()? == code_hash).then(|| m.trim().chars().next().unwrap_or('n'))
-        })).unwrap_or('n');
+        })).unwrap_or(if pre_ada_narrow(code_hash) == Some(true) { 'n' } else { 'w' });
         match mode {
             'w' => spec.lane_votes = true,
             'p' => {
@@ -2367,13 +2367,23 @@ fn plain_modes() -> bool {
 // (2026-12-14: the other tiled passes per lane too. With every program in the portable modes the
 // right-hand edges of characters and objects, and the castle wall's flicker, were clean on an
 // RTX 3090 as well.)
-const PRE_ADA_VOTE_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92, 0xbf04_60d4_7979_f8d3, 0x61c6_38df_4c69_edb5, 0xa91a_ab21_188b_3a2a];
+// Narrow votes on the three others made whole textures flicker see-through (the tower, the
+// stairs near it); every branch voted drew them right. (id, narrow votes)
+const PRE_ADA_VOTE_PROGRAMS: &[(u64, bool)] = &[(0xb65e_e39a_31c6_fa92, true), (0xbf04_60d4_7979_f8d3, false), (0x61c6_38df_4c69_edb5, false), (0xa91a_ab21_188b_3a2a, false)];
 
-/// Program hashes found in PRE_ADA_VOTE_PROGRAMS.
+/// Program hashes found in PRE_ADA_VOTE_PROGRAMS, by the list's order.
 static PRE_ADA_VOTE_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 fn pre_ada_vote_program(code_hash: u64) -> bool {
-    code_hash != 0 && PRE_ADA_VOTE_HASHES.iter().any(|h| h.load(std::sync::atomic::Ordering::Relaxed) == code_hash)
+    pre_ada_narrow(code_hash).is_some()
+}
+
+/// Whether a PRE_ADA_VOTE_PROGRAMS program takes narrow votes (else every branch voted).
+fn pre_ada_narrow(code_hash: u64) -> Option<bool> {
+    if code_hash == 0 {
+        return None;
+    }
+    PRE_ADA_VOTE_HASHES.iter().zip(PRE_ADA_VOTE_PROGRAMS).find(|(h, _)| h.load(std::sync::atomic::Ordering::Relaxed) == code_hash).map(|(_, p)| p.1)
 }
 
 /// Program hashes found in SG_WAVE_PROGRAMS.
@@ -2492,12 +2502,8 @@ fn note_per_lane(addr: u64, words: &[u32], hash: u64) {
         }
     }
     let Some(&(_, what, votes)) = PER_LANE_PROGRAMS.iter().find(|p| p.0 == id) else { return };
-    if PRE_ADA_VOTE_PROGRAMS.contains(&id) && !pre_ada_vote_program(hash) {
-        for slot in &PRE_ADA_VOTE_HASHES {
-            if slot.compare_exchange(0, hash, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok() {
-                break;
-            }
-        }
+    if let Some(i) = PRE_ADA_VOTE_PROGRAMS.iter().position(|p| p.0 == id) {
+        PRE_ADA_VOTE_HASHES[i].store(hash, std::sync::atomic::Ordering::Relaxed);
     }
     if per_lane_program(hash) {
         return;
