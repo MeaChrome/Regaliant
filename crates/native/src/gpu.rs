@@ -85,6 +85,9 @@ pub struct Gpu {
     pub import_align: u64,
     /// Every module declares maximal reconvergence (`decl`, `device_code`).
     pub max_reconv: bool,
+    /// An NVIDIA design before the RTX 40 series (device ids below 0x2680): one tiled lighting
+    /// pass takes narrow lane votes there (`gpu::shaders::apply_modes` in the runtime).
+    pub pre_ada: bool,
     /// shaderDrawParameters is enabled: batched draws read their records by `DrawIndex`
     /// (`Exec::draw_items`).
     pub draw_params: bool,
@@ -1790,7 +1793,7 @@ pub fn decl() -> &'static Decl {
             unsafe { instance.destroy_instance(None) };
             d
         })();
-        made.unwrap_or_else(|e| Decl { checked: false, max_reconv: false, nan_widths: 0, said: format!("no device to decide by ({e}): the portable modes") })
+        made.unwrap_or_else(|e| Decl { checked: false, max_reconv: false, pre_ada: false, nan_widths: 0, said: format!("no device to decide by ({e}): the portable modes") })
     })
 }
 
@@ -1841,7 +1844,8 @@ fn decide(instance: &ash::Instance, p: vk::PhysicalDevice) -> Decl {
         if checked { "the lane modes by program" } else { "the portable modes" },
         if max_reconv { "declared" } else { "not declared" },
     );
-    Decl { checked, max_reconv, nan_widths, said }
+    let pre_ada = pr.vendor_id == 0x10de && pr.device_id < 0x2680;
+    Decl { checked, max_reconv, pre_ada, nan_widths, said }
 }
 
 /// What an upscaler's SDK asks of the instance and the device beyond native's own (DLSS through
