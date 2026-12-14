@@ -20,12 +20,19 @@ graphics settings.
 
 ![The Benchmark page](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/benchmark-tab.png)
 
+**Fewer flickering and stepped edges on RTX 20 and RTX 30 cards.** On NVIDIA graphics cards
+before the RTX 40 series, the game's tiled lighting passes read values from neighbouring pixels
+that these cards do not deliver as the translation expects. The result: a flickering edge on the
+tutorial's tower, stepped right-hand edges of characters and objects, and flicker on Boletaria's
+castle wall. This build translates these passes with lane votes on those cards only. Cost on the
+benchmark route with an RTX 3090: about 0.4 fps. RTX 40 and RTX 50 cards, AMD and Intel are not
+affected.
+
 Everything else is as in the official 0.2.0.
 
-The fixes of the 0.1.11-fork release candidates (tower flicker on RTX 30 cards, DLSS upscaling,
-fog with upscalers) were made for the renderer 0.1.10 used. 0.2.0 draws the game with a new
-renderer, so they are not part of this build. They come back only if the same faults show up
-again with the new renderer. The 0.1.11-fork builds stay available under
+The DLSS and fog fixes of the 0.1.11-fork release candidates were made for the renderer 0.1.10
+used. 0.2.0 draws the game with a new renderer, so they are not part of this build. They come
+back only if the same faults show up again with the new renderer. The 0.1.11-fork builds stay available under
 [Releases](https://github.com/MeaChrome/Regaliant/releases).
 
 ## Installation
