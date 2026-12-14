@@ -85,9 +85,6 @@ pub struct Gpu {
     pub import_align: u64,
     /// Every module declares maximal reconvergence (`decl`, `device_code`).
     pub max_reconv: bool,
-    /// An NVIDIA design before the RTX 40 series (device ids below 0x2680): one tiled lighting
-    /// pass takes narrow lane votes there (`gpu::shaders::apply_modes` in the runtime).
-    pub pre_ada: bool,
     /// shaderDrawParameters is enabled: batched draws read their records by `DrawIndex`
     /// (`Exec::draw_items`).
     pub draw_params: bool,
@@ -1759,6 +1756,9 @@ pub struct Decl {
     /// back together at each structured merge, which Vulkan promises only to such a module. On the
     /// designs not checked (`DS_NATIVE_MAX_RECONV=1` / `0` forces it).
     pub max_reconv: bool,
+    /// An NVIDIA design before the RTX 40 series (device ids below 0x2680): one tiled lighting
+    /// pass takes narrow lane votes there (`gpu::shaders::apply_modes` in the runtime).
+    pub pre_ada: bool,
     /// The float widths every module declares `SignedZeroInfNanPreserve` for, of those it uses and
     /// the device allows (bit 0: 16, bit 1: 32, bit 2: 64): without it a compiler may take no
     /// value for a NaN or an infinity, where the title's code makes and tests them. On the designs
