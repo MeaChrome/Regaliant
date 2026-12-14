@@ -45,6 +45,13 @@ They come back only if the same faults show up again with the new renderer.
 
 To go back to the official build, copy the saved files back.
 
+## Known issue
+
+In character creation and the in-game menu, the character can flash white or stay white for a
+moment once the game uses a lot of video memory (seen above about 18 GB on a 24 GB card). This is
+in the official 0.2.1 as well and is reported upstream (Regaliant issue 61). Leaving the menu and
+coming back clears it.
+
 ## Good to know
 
 - This build is made without the profile-guided optimization (PGO) of the official build and
