@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.1-fork.rc1 (fork)
+
+- Based on the official 0.2.1.
+- The launcher has a Benchmark page. It plays a fixed route, prepares what the run needs (a new
+  game save, a warm-up run) and lists the last runs from `user\benchmark\results.txt`.
+- Each result line names the anti-aliasing (TAA, Off, or the upscaler with its Upscaling mode,
+  and Frame Generation when it is on) and the render size, with the output size while an
+  upscaler fills in above it.
+- NVIDIA graphics cards before the RTX 40 series (RTX 20 and 30): the tiled lighting passes are
+  translated with lane votes. This fixes the flickering edge of the tutorial's tower, the stepped
+  right-hand edges of characters and objects (also in the character preview) and the flicker on
+  Boletaria's castle wall, which looked like anti-aliasing shimmer. Cost on the benchmark route
+  with an RTX 3090: about 0.4 fps. Other graphics cards are not affected.
+- The DLSS and fog fixes of the 0.1.11-fork release candidates were made for the renderer of
+  0.1.10 and are not part of this build.
+
 ## 0.2.1
 
 - The 60 FPS limit holds on fast fixed-refresh screens such as 320 Hz (issue #60).

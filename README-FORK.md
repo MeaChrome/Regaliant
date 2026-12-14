@@ -1,12 +1,12 @@
-# Regaliant 0.2.0-fork.rc1: fork build with a benchmark
+# Regaliant 0.2.1-fork.rc1: fork build with a benchmark
 
-An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.2.0 from the fork
+An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.2.1 from the fork
 [MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). It does **not** come from the
 Regaliant author. Please report problems with this build in the fork, not upstream.
 
 This is a release candidate: it has seen less play time than an official release.
 
-## What is different from the official 0.2.0
+## What is different from the official 0.2.1
 
 **A Benchmark page in the launcher.** It plays a fixed route through the game and writes the
 result to `user\benchmark\results.txt`. The page prepares what the run needs (a new game save
@@ -28,16 +28,15 @@ castle wall. This build translates these passes with lane votes on those cards o
 benchmark route with an RTX 3090: about 0.4 fps. RTX 40 and RTX 50 cards, AMD and Intel are not
 affected.
 
-Everything else is as in the official 0.2.0.
+Everything else is as in the official 0.2.1.
 
 The DLSS and fog fixes of the 0.1.11-fork release candidates were made for the renderer 0.1.10
-used. 0.2.0 draws the game with a new renderer, so they are not part of this build. They come
-back only if the same faults show up again with the new renderer. The 0.1.11-fork builds stay available under
-[Releases](https://github.com/MeaChrome/Regaliant/releases).
+used. 0.2.0 and later draw the game with a new renderer, so they are not part of this build.
+They come back only if the same faults show up again with the new renderer.
 
 ## Installation
 
-1. The official **Regaliant 0.2.0** must be installed and working
+1. The official **Regaliant 0.2.1** must be installed and working
    ([Releases](https://github.com/SulphurS16/Regaliant/releases)).
    This build holds only the two programs, not the `upscalers` folder.
 2. In the Regaliant folder, keep a copy of `regaliant.exe` and `regaliant-launcher.exe`, for
