@@ -188,6 +188,17 @@ fn modes_checked_on(vendor: u32, device: u32) -> bool {
     vendor == 0x10de && device < 0x2b80
 }
 
+/// The chosen device is an NVIDIA design before Ada Lovelace (PCI device ids below 0x2680: the
+/// RTX 30 series and older); set when the device is chosen (`shaders::apply_modes`).
+static NVIDIA_PRE_ADA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the chosen device is an NVIDIA design before the RTX 40 series: there one tiled
+/// lighting pass is translated in the plain mode (`shaders::PRE_ADA_PLAIN_PROGRAMS`).
+pub fn nvidia_pre_ada() -> bool {
+    // (The native renderer alone: main's device is never made, native's own decides.)
+    if crate::main_renderer() { NVIDIA_PRE_ADA.load(std::sync::atomic::Ordering::Relaxed) } else { ::native::gpu::decl().pre_ada }
+}
+
 /// Translated shaders declare maximal reconvergence (`exec::module_code`); set when the device is
 /// made.
 static MAX_RECONV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -516,6 +527,7 @@ fn init_inner() -> Result<(), String> {
         // (The design decides the translation's subgroup modes: `shaders::plain_modes`.)
         let checked = modes_checked_on(props.vendor_id, props.device_id);
         SUBGROUP_MODES_CHECKED.store(checked, std::sync::atomic::Ordering::Relaxed);
+        NVIDIA_PRE_ADA.store(props.vendor_id == 0x10de && props.device_id < 0x2680, std::sync::atomic::Ordering::Relaxed);
         // (The card's adapter id: other programs' video memory is counted on this card only,
         // `hostload`; a PC with an integrated GPU beside it lists both, and their sum read 40-68 GB
         // on a 12 GB card, issue #5 and a Discord report of 2026-11-25.)

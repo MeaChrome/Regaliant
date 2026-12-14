@@ -217,6 +217,7 @@ pub fn native_spec_plain(stage: Stage) -> Spec {
         early_ok: false,
         per_lane: false,
         lane_votes: false,
+        narrow_votes: false,
         lockstep_off: false,
         sg_waves: false,
         wave_sg: false,
