@@ -2298,7 +2298,8 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
     }
-    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) {
+    // (TEMPORARY test switch, removed before the release: `DS_TOWER_FIX=0` leaves the pass as before.)
+    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) && std::env::var("DS_TOWER_FIX").as_deref() != Ok("0") {
         // Per lane with the EXEC and VCC branches that skip cross-lane reads decided per subgroup
         // (`Spec::lane_votes`, `Spec::narrow_votes`): its light-mask unions (`s_orn2_saveexec`
         // enabling every lane, then DPP rows, v_permlanex16, v_readlane of lanes 31 and 63) and
@@ -2307,8 +2308,12 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         // Vulkan: an RTX 40 read what the wave needed, an RTX 3090 not; the tower flickered).
         spec.lane_votes = true;
         spec.narrow_votes = true;
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| crate::info!("shader {code_hash:016x}: the tiled lighting pass per lane with narrow lane votes (an NVIDIA design before the RTX 40 series)"));
+        static SAID: parking_lot::Mutex<Vec<u64>> = parking_lot::Mutex::new(Vec::new());
+        let mut said = SAID.lock();
+        if !said.contains(&code_hash) {
+            said.push(code_hash);
+            crate::info!("shader {code_hash:016x}: a tiled lighting pass per lane with narrow lane votes (an NVIDIA design before the RTX 40 series)");
+        }
     }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
     spec.sg_waves = sg_wave_program(code_hash) && !plain_modes();
@@ -2343,7 +2348,10 @@ fn plain_modes() -> bool {
 /// earlier remedies cost more on the benchmark route: every program plain, maximal
 /// reconvergence and NaN preservation on the RTX 30 series ~5%, this pass plain ~2.6%, every
 /// EXEC and VCC branch voted on ~2.1%; narrow votes ~1.4%.
-const PRE_ADA_VOTE_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92];
+// (2026-12-14: the other tiled passes per lane too. With every program in the portable modes the
+// right-hand edges of characters and objects, and the castle wall's flicker, were clean on an
+// RTX 3090 as well.)
+const PRE_ADA_VOTE_PROGRAMS: &[u64] = &[0xb65e_e39a_31c6_fa92, 0xbf04_60d4_7979_f8d3, 0x61c6_38df_4c69_edb5, 0xa91a_ab21_188b_3a2a];
 
 /// Program hashes found in PRE_ADA_VOTE_PROGRAMS.
 static PRE_ADA_VOTE_HASHES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
