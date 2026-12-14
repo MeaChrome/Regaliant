@@ -2298,21 +2298,37 @@ pub(crate) fn apply_modes(spec: &mut rdna::translate::Spec, code_hash: u64) {
         spec.per_lane = super::tune::per_lane() == 1 || !votes;
         spec.lane_votes = spec.per_lane && votes;
     }
-    // (TEMPORARY test switch, removed before the release: `DS_TOWER_FIX=0` leaves the pass as before.)
-    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) && std::env::var("DS_TOWER_FIX").as_deref() != Ok("0") {
-        // Per lane with the EXEC and VCC branches that skip cross-lane reads decided per subgroup
-        // (`Spec::lane_votes`, `Spec::narrow_votes`): its light-mask unions (`s_orn2_saveexec`
-        // enabling every lane, then DPP rows, v_permlanex16, v_readlane of lanes 31 and 63) and
-        // screen-space differences (DPP quad_perm, row_ror 8) read lanes that skipped a region;
-        // decided per invocation those had left and the reads found no value (undefined in
-        // Vulkan: an RTX 40 read what the wave needed, an RTX 3090 not; the tower flickered).
-        spec.lane_votes = true;
-        spec.narrow_votes = true;
+    if spec.per_lane && super::vk::nvidia_pre_ada() && pre_ada_vote_program(code_hash) {
+        // (TEMPORARY test switch, removed before the release: `DS_TILED_MODES=<hash>=<m>,...`,
+        // m: n narrow votes (the default), w every branch voted, p plain (not per lane), o as before.)
+        let mode = std::env::var("DS_TILED_MODES").ok().and_then(|v| v.split(',').find_map(|e| {
+            let (h, m) = e.split_once('=')?;
+            (u64::from_str_radix(h.trim(), 16).ok()? == code_hash).then(|| m.trim().chars().next().unwrap_or('n'))
+        })).unwrap_or('n');
+        match mode {
+            'w' => spec.lane_votes = true,
+            'p' => {
+                spec.per_lane = false;
+                spec.lane_votes = false;
+            }
+            'o' => {}
+            _ => {
+                // Per lane with the EXEC and VCC branches that skip cross-lane reads decided per
+                // subgroup (`Spec::lane_votes`, `Spec::narrow_votes`): its light-mask unions
+                // (`s_orn2_saveexec` enabling every lane, then DPP rows, v_permlanex16, v_readlane of
+                // lanes 31 and 63) and screen-space differences (DPP quad_perm, row_ror 8) read lanes
+                // that skipped a region; decided per invocation those had left and the reads found no
+                // value (undefined in Vulkan: an RTX 40 read what the wave needed, an RTX 3090 not;
+                // the tower flickered).
+                spec.lane_votes = true;
+                spec.narrow_votes = true;
+            }
+        }
         static SAID: parking_lot::Mutex<Vec<u64>> = parking_lot::Mutex::new(Vec::new());
         let mut said = SAID.lock();
         if !said.contains(&code_hash) {
             said.push(code_hash);
-            crate::info!("shader {code_hash:016x}: a tiled lighting pass per lane with narrow lane votes (an NVIDIA design before the RTX 40 series)");
+            crate::info!("shader {code_hash:016x}: a tiled lighting pass per lane, mode {mode} (an NVIDIA design before the RTX 40 series)");
         }
     }
     spec.lockstep_off = no_lockstep_program(code_hash) && !plain_modes();
