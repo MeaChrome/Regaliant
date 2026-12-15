@@ -4198,13 +4198,28 @@ impl Reg {
             return false;
         }
         let Some(key) = self.sampled.get(&idx).and_then(|(raw, _)| Images::key_of(&Tsharp::decode(raw))) else { return false };
-        if key.ty3d || self.at_base.get(&key.base).is_none_or(|v| v.len() < 2) {
+        if key.ty3d {
             return false;
         }
+        // (The base of the image the key resolved to: the key's own may differ.)
         let k = self.resolved(&key);
+        if self.at_base.get(&k.base).is_none_or(|v| v.len() < 2) {
+            return false;
+        }
         let mine = self.write_gen.get(&k).copied().unwrap_or(0);
         let wg = &self.write_gen;
-        let Some(o) = self.at_base[&key.base].iter().filter(|o| **o != k && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else { return false };
+        let Some(o) = self.at_base[&k.base].iter().filter(|o| **o != k && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else {
+            // (A twin of other levels that the test above turned down: what it saw, once a base.)
+            if let Some(t) = self.at_base[&k.base].iter().find(|o| **o != k && o.width == k.width && o.height == k.height && o.format == k.format && o.levels != k.levels).copied() {
+                static SEEN: parking_lot::Mutex<Option<HashSet<u64>>> = parking_lot::Mutex::new(None);
+                let mut g = SEEN.lock();
+                let m = g.get_or_insert_with(HashSet::default);
+                if m.len() < 40 && m.insert(k.base) {
+                    crate::info!("native exec: level twin at {:#x} {}x{} {:?} turned down at flip {}: it {} levels layers {} cube {} 3d {} gen {}; twin {} levels layers {} cube {} 3d {} gen {:?}", k.base, k.width, k.height, k.format, self.title_flip, k.levels, k.layers, k.cube, k.ty3d, mine, t.levels, t.layers, t.cube, t.ty3d, self.write_gen.get(&t));
+                }
+            }
+            return false;
+        };
         // (Why a level-only twin stored after it is not followed: logged once a base, 40 at most.)
         let why = if !self.images.contains_key(&o) {
             Some("the newer image is no longer held")
