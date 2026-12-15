@@ -138,6 +138,9 @@ pub struct IStats {
     /// Sampled views naming more levels than the image of their memory has, given that image
     /// (`covering_fewer_levels`).
     pub fewer_levels: u64,
+    /// Sampled views made again over the image of their memory stored to last that differs from
+    /// theirs in its level count alone (`follow_levels`).
+    pub followed_levels: u64,
     /// Views left null for memory not readable then, made again at their next use (`ensure_view`).
     pub null_retries: u64,
     /// Heap indices the title's registry gave back and gave another view (`register`).
@@ -4180,6 +4183,39 @@ impl Reg {
         }
     }
 
+    /// A sampled view whose image was never stored to after another image of the same memory,
+    /// extent and format, which differs in its level count alone, was: the view made again over
+    /// that one (its levels clamped, `make_view`). True when so. The title keys one memory with
+    /// several level counts: Stonefang's 854x480 R16G16B16A16 at 0x10c84b0000 stored by
+    /// ad42b40e5f0f3247 as 6 levels and sampled by d0e2c01d5d45f0a9 as 13, the Nexus's 512x256
+    /// R32_SFLOAT at 0x10f0d50000 stored by 1cac67e87df21077 as 9 and sampled by d0e2c01d5d45f0a9
+    /// as 10. Kept as two images, the sampled one held what an earlier level drew there: the scene
+    /// grew brighter at a level change and stayed so, parts of Stonefang's cliff flashed with an
+    /// earlier level's architecture, and very likely the menus' white characters (Regaliant
+    /// issue 61; `DS_NATIVE_EXEC_ALIAS_LOG`).
+    fn follow_levels(&mut self, idx: u32, writer: u64) -> bool {
+        if idx == 0 {
+            return false;
+        }
+        let Some(key) = self.sampled.get(&idx).and_then(|(raw, _)| Images::key_of(&Tsharp::decode(raw))) else { return false };
+        if key.ty3d || self.at_base.get(&key.base).is_none_or(|v| v.len() < 2) {
+            return false;
+        }
+        let k = self.resolved(&key);
+        let mine = self.write_gen.get(&k).copied().unwrap_or(0);
+        let wg = &self.write_gen;
+        let Some(o) = self.at_base[&key.base].iter().filter(|o| **o != k && self.images.contains_key(*o) && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else { return false };
+        self.alias.insert(key, o);
+        self.made.remove(&(idx, 0));
+        self.layout_gen += 1;
+        self.stats.followed_levels += 1;
+        let n = self.stats.followed_levels;
+        if n <= 24 || n.is_power_of_two() {
+            crate::info!("native exec: view {idx} of program {writer:016x} at flip {}: {:#x} {}x{}x{} {:?} read from the image of {} levels stored last (by {:016x}) instead of {} levels {} ({n} so far)", self.title_flip, key.base, key.width, key.height, key.layers, key.format, o.levels, self.written.get(&o).copied().unwrap_or(0), k.levels, if mine == 0 { "never stored to".to_string() } else { format!("stored before (#{mine})") });
+        }
+        true
+    }
+
     fn alias_check(&mut self, idx: u32, writer: u64) {
         if idx == 0 || self.bc_over_seen.len() > 600 {
             return;
@@ -4254,6 +4290,9 @@ impl Reg {
                 HandleKind::Sampled { .. } => {
                     self.cur_handle = (0, 0);
                     self.ensure_view(ex, get(0), false)?;
+                    if self.follow_levels(get(0), writer) {
+                        self.ensure_view(ex, get(0), false)?;
+                    }
                     if alias_log() {
                         self.alias_check(get(0), writer);
                     }
