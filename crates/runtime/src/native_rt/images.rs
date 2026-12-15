@@ -138,6 +138,9 @@ pub struct IStats {
     /// Sampled views naming more levels than the image of their memory has, given that image
     /// (`covering_fewer_levels`).
     pub fewer_levels: u64,
+    /// Sampled views made again over the image of their memory stored to last that differs from
+    /// theirs in its level count alone (`follow_levels`).
+    pub followed_levels: u64,
     /// Views left null for memory not readable then, made again at their next use (`ensure_view`).
     pub null_retries: u64,
     /// Heap indices the title's registry gave back and gave another view (`register`).
@@ -4245,6 +4248,72 @@ impl Reg {
         }
     }
 
+    /// A sampled view whose image was never stored to after another image of the same memory,
+    /// extent and format, which differs in its level count alone, was: the view made again over
+    /// that one (its levels clamped, `make_view`). True when so. The title keys one memory with
+    /// several level counts: Stonefang's 854x480 R16G16B16A16 at 0x10c84b0000 stored by
+    /// ad42b40e5f0f3247 as 6 levels and sampled by d0e2c01d5d45f0a9 as 13, the Nexus's 512x256
+    /// R32_SFLOAT at 0x10f0d50000 stored by 1cac67e87df21077 as 9 and sampled by d0e2c01d5d45f0a9
+    /// as 10. Kept as two images, the sampled one held what an earlier level drew there: the scene
+    /// grew brighter at a level change and stayed so, parts of Stonefang's cliff flashed with an
+    /// earlier level's architecture, and very likely the menus' white characters (Regaliant
+    /// issue 61; `DS_NATIVE_EXEC_ALIAS_LOG`).
+    fn follow_levels(&mut self, idx: u32, writer: u64) -> bool {
+        if idx == 0 {
+            return false;
+        }
+        let Some(key) = self.sampled.get(&idx).and_then(|(raw, _)| Images::key_of(&Tsharp::decode(raw))) else { return false };
+        if key.ty3d {
+            return false;
+        }
+        // (The base of the image the key resolved to: the key's own may differ.)
+        let k = self.resolved(&key);
+        // (The sampled image itself need not be listed at its base: the twin may be its only one.)
+        if self.at_base.get(&k.base).is_none_or(|v| v.is_empty()) {
+            return false;
+        }
+        let mine = self.write_gen.get(&k).copied().unwrap_or(0);
+        let wg = &self.write_gen;
+        let Some(o) = self.at_base[&k.base].iter().filter(|o| **o != k && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else {
+            // (A twin of other levels that the test above turned down: what it saw, once a base.)
+            if let Some(t) = self.at_base[&k.base].iter().find(|o| **o != k && o.width == k.width && o.height == k.height && o.format == k.format && o.levels != k.levels).copied() {
+                static SEEN: parking_lot::Mutex<Option<HashSet<u64>>> = parking_lot::Mutex::new(None);
+                let mut g = SEEN.lock();
+                let m = g.get_or_insert_with(HashSet::default);
+                if m.len() < 40 && m.insert(k.base) {
+                    crate::info!("native exec: level twin at {:#x} {}x{} {:?} turned down at flip {}: it {} levels layers {} cube {} 3d {} gen {}; twin {} levels layers {} cube {} 3d {} gen {:?}", k.base, k.width, k.height, k.format, self.title_flip, k.levels, k.layers, k.cube, k.ty3d, mine, t.levels, t.layers, t.cube, t.ty3d, self.write_gen.get(&t));
+                }
+            }
+            return false;
+        };
+        // (Why a level-only twin stored after it is not followed: logged once a base, 40 at most.)
+        let why = if !self.images.contains_key(&o) {
+            Some("the newer image is no longer held")
+        } else if self.alias.get(&key).is_some_and(|a| *a == o) && self.made.get(&(idx, 0)).is_some() {
+            Some("already followed, yet the view's image stayed the old one")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            static SEEN: parking_lot::Mutex<Option<HashSet<u64>>> = parking_lot::Mutex::new(None);
+            let mut g = SEEN.lock();
+            let m = g.get_or_insert_with(HashSet::default);
+            if m.len() < 40 && m.insert(key.base) {
+                crate::info!("native exec: level twin at {:#x} {}x{} {:?} not followed ({} levels -> {} levels, key {} levels, resolved {} levels): {why}", key.base, key.width, key.height, key.format, k.levels, o.levels, key.levels, self.resolved(&key).levels);
+            }
+            return false;
+        }
+        self.alias.insert(key, o);
+        self.made.remove(&(idx, 0));
+        self.layout_gen += 1;
+        self.stats.followed_levels += 1;
+        let n = self.stats.followed_levels;
+        if n <= 24 || n.is_power_of_two() {
+            crate::info!("native exec: view {idx} of program {writer:016x} at flip {}: {:#x} {}x{}x{} {:?} read from the image of {} levels stored last (by {:016x}) instead of {} levels {} ({n} so far)", self.title_flip, key.base, key.width, key.height, key.layers, key.format, o.levels, self.written.get(&o).copied().unwrap_or(0), k.levels, if mine == 0 { "never stored to".to_string() } else { format!("stored before (#{mine})") });
+        }
+        true
+    }
+
     fn alias_check(&mut self, idx: u32, writer: u64) {
         if idx == 0 || self.bc_over_seen.len() > 600 {
             return;
@@ -4319,6 +4388,9 @@ impl Reg {
                 HandleKind::Sampled { .. } => {
                     self.cur_handle = (0, 0);
                     self.ensure_view(ex, get(0), false)?;
+                    if self.follow_levels(get(0), writer) {
+                        self.ensure_view(ex, get(0), false)?;
+                    }
                     if alias_log() {
                         self.alias_check(get(0), writer);
                     }
@@ -4358,6 +4430,12 @@ impl Reg {
                     self.ensure_view(ex, get(0), false)?;
                     self.cur_handle = (1, 1);
                     self.ensure_view(ex, get(1), false)?;
+                    for j in 0..2 {
+                        if self.follow_levels(get(j), writer) {
+                            self.cur_handle = (1, j as u16);
+                            self.ensure_view(ex, get(j), false)?;
+                        }
+                    }
                     if alias_log() {
                         self.alias_check(get(0), writer);
                         self.alias_check(get(1), writer);
@@ -4400,6 +4478,9 @@ impl Reg {
                     for k in 0..::native::record::TABLE_LEN as usize {
                         self.cur_handle = (3, k as u16);
                         self.ensure_view(ex, get(k), false)?;
+                        if self.follow_levels(get(k), writer) {
+                            self.ensure_view(ex, get(k), false)?;
+                        }
                         if alias_log() {
                             self.alias_check(get(k), writer);
                         }
