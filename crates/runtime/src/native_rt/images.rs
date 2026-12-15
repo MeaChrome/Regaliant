@@ -138,6 +138,9 @@ pub struct IStats {
     /// Sampled views naming more levels than the image of their memory has, given that image
     /// (`covering_fewer_levels`).
     pub fewer_levels: u64,
+    /// Sampled views given the image of their memory stored to last instead of another one of the
+    /// same extent (`stored_since`).
+    pub stored_since: u64,
     /// Views left null for memory not readable then, made again at their next use (`ensure_view`).
     pub null_retries: u64,
     /// Heap indices the title's registry gave back and gave another view (`register`).
@@ -1283,14 +1286,24 @@ impl Reg {
     fn resolve(&mut self, ex: &mut Exec, key: &ImageKey) -> Result<ImageKey, String> {
         let tf = self.title_flip;
         if let Some(k) = self.alias.get(key).copied() {
-            if let Some(img) = self.images.get_mut(&k) {
-                img.last = tf;
+            if self.images.contains_key(&k) {
+                let k = match self.stored_since(key, &k) {
+                    Some(o) => {
+                        self.alias.insert(*key, o);
+                        self.layout_gen += 1;
+                        o
+                    }
+                    None => k,
+                };
+                if let Some(img) = self.images.get_mut(&k) {
+                    img.last = tf;
+                }
                 self.used.insert(k);
                 return Ok(k);
             }
         }
         let k = match self.covering(key).or_else(|| self.covering_fewer_levels(key)) {
-            Some(k) => k,
+            Some(k) => self.stored_since(key, &k).unwrap_or(k),
             None => self.new_image(ex, key)?,
         };
         self.alias.insert(*key, k);
@@ -1561,6 +1574,30 @@ impl Reg {
     /// The image `key` resolved to (itself when it never did).
     pub fn resolved(&self, key: &ImageKey) -> ImageKey {
         self.alias.get(key).copied().unwrap_or(*key)
+    }
+
+    /// For a sampled view (not a store): another image of `k`'s memory with the same extent and a
+    /// class of format `same_class` that the GPU stored to after `k`'s last store (or `k` never
+    /// stored to), the newest such: the view reads that one. The title gives one memory several
+    /// keys that differ in their levels alone (Stonefang's 854x480 R16G16B16A16 at 0x10c84b0000:
+    /// stored by ad42b40e5f0f3247 as 6 levels, sampled by d0e2c01d5d45f0a9 as 13). Kept as two
+    /// images, the 13-level one was never stored to and kept what an earlier level drew there:
+    /// parts of the scene flashed and the bloom ran 4-5x too bright after a level change, and
+    /// characters in the menus drew white (Regaliant issue 61). Views of more levels than the
+    /// image has are clamped as with `covering_fewer_levels`.
+    fn stored_since(&mut self, key: &ImageKey, k: &ImageKey) -> Option<ImageKey> {
+        if self.cur_raw.is_none() || self.for_write || key.ty3d {
+            return None;
+        }
+        let mine = self.write_gen.get(k).copied().unwrap_or(0);
+        let wg = &self.write_gen;
+        let o = self.at_base.get(&k.base)?.iter().filter(|o| *o != k && self.images.contains_key(*o) && !o.ty3d && o.width == key.width && o.height == key.height && o.layers >= key.layers && (!key.cube || o.cube) && same_class(o.format, key.format) && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied()?;
+        self.stats.stored_since += 1;
+        let n = self.stats.stored_since;
+        if n <= 24 || n.is_power_of_two() {
+            crate::info!("native exec: a view of program {:016x} at flip {} of {:#x} {}x{}x{} {:?} ({} levels) reads the image stored there last ({} levels, by {:016x}) instead of {} levels {} ({n} so far)", self.cur_writer, self.title_flip, key.base, key.width, key.height, key.layers, key.format, key.levels, o.levels, self.written.get(&o).copied().unwrap_or(0), k.levels, if mine == 0 { "never stored to".to_string() } else { format!("stored before (#{mine})") });
+        }
+        Some(o)
     }
 
     /// The largest image at the key's base that holds it: the same size and
