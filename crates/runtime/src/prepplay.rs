@@ -1542,7 +1542,17 @@ fn bench_script(game: &dsconfig::zar::Source) -> Result<(String, u32), String> {
     // (`Benchmark-Ansicht.bat`: a fixed camera to look at a fault, A/B through the control file).
     let only = env("DS_BENCH_VIEW_ONLY").and_then(|v| v.parse::<usize>().ok()).filter(|&n| n >= 1);
     let dwell = env("DS_BENCH_DWELL").and_then(|v| v.parse().ok()).unwrap_or(8.0f64).clamp(1.0, if only.is_some() { 3600.0 } else { 60.0 });
-    Ok(bench_lines(&screenshot_views(&shots), &levels, views, dwell, only))
+    // `DS_BENCH_HOLD=<level>:<view>`: the whole route up to that view, held there for an hour
+    // (a fault the route's levels before it bring about, the direct jump not).
+    let hold = env("DS_BENCH_HOLD").and_then(|v| {
+        let (l, n) = v.split_once(':')?;
+        Some((level_of(l.trim())?, n.trim().parse::<usize>().ok().filter(|&n| n >= 1)?))
+    });
+    let levels = match hold {
+        Some((hl, _)) => levels.iter().position(|l| *l == hl).map_or(levels.clone(), |i| levels[..=i].to_vec()),
+        None => levels,
+    };
+    Ok(bench_lines(&screenshot_views(&shots), &levels, views, dwell, only, hold))
 }
 
 /// The screenshot positions of `misc/automation/demonssoulsscreenshots.txt`: (level, camera
@@ -1570,7 +1580,7 @@ fn screenshot_views(text: &str) -> Vec<((u32, u32), Vec<(String, f64)>)> {
 /// 0.2.0's so that the two compare. Markers (`dsport-bench: ...`): `load <level>` / `loaded
 /// <level>` around each level's load, `begin <name>` / `end` around each measured segment (a walk
 /// with a fight, then the screenshot views held still), `done`.
-fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)], views: usize, dwell: f64, only: Option<usize>) -> (String, u32) {
+fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)], views: usize, dwell: f64, only: Option<usize>, hold: Option<((u32, u32), usize)>) -> (String, u32) {
     let mark = |m: &str| format!("print \"dsport-bench: {m}\"");
     let ctl = |c: &str| format!("print \"dsport-control: {c}\"");
     let wait = |s: f64| format!("wait {s:.2}");
@@ -1625,8 +1635,13 @@ fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)],
         let picked: Vec<&&Vec<(String, f64)>> = if here.len() <= views { here.iter().collect() } else { (0..views).map(|i| &here[i * here.len() / views]).collect() };
         for (i, cam) in picked.iter().enumerate().filter(|(i, _)| only.is_none_or(|n| n == i + 1)) {
             let words: Vec<String> = cam.iter().map(|(k, v)| format!("{k}={v:.2}")).collect();
-            out.extend([format!("+SetCameraPos {}", words.join(" ")), "wait 1.0".into(), "waitForResourceLoading".into(), "wait 1.0".into(), mark(&format!("begin {tag} view {}", i + 1)), format!("wait {dwell:.1}"), mark("end")]);
+            let held = hold == Some((*lv, i + 1));
+            let d = if held { 3600.0 } else { dwell };
+            out.extend([format!("+SetCameraPos {}", words.join(" ")), "wait 1.0".into(), "waitForResourceLoading".into(), "wait 1.0".into(), mark(&format!("begin {tag} view {}", i + 1)), format!("wait {d:.1}"), mark("end")]);
             parts += 1;
+            if held {
+                break;
+            }
         }
         if !picked.is_empty() {
             out.extend(["+ToggleDebugCamera", "wait 0.5"].map(String::from));
