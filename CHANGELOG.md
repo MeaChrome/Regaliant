@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.2-fork.rc1 (fork build, not an official release)
+
+Based on the official 0.2.2.
+
+- Benchmark page in the launcher (as in 0.2.1-fork.rc1).
+- No brightness jump after the Nexus: a pass that reads memory the game keeps under several mip
+  counts now reads the image written last, not one still holding an earlier level's picture.
+- The fork's fix for flickering and stepped edges on RTX 20 and RTX 30 cards is dropped: the
+  official 0.2.2 has its own (Regaliant issue 67).
+
 ## 0.2.2
 
 - On AMD RX 6000 cards the game no longer shows a white screen and closes. AMD's newer drivers

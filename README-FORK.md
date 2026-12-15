@@ -1,12 +1,12 @@
-# Regaliant 0.2.1-fork.rc1: fork build with a benchmark
+# Regaliant 0.2.2-fork.rc1: fork build with a benchmark
 
-An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.2.1 from the fork
+An unofficial build of [Regaliant](https://github.com/SulphurS16/Regaliant) 0.2.2 from the fork
 [MeaChrome/Regaliant](https://github.com/MeaChrome/Regaliant). It does **not** come from the
 Regaliant author. Please report problems with this build in the fork, not upstream.
 
 This is a release candidate: it has seen less play time than an official release.
 
-## What is different from the official 0.2.1
+## What is different from the official 0.2.2
 
 **A Benchmark page in the launcher.** It plays a fixed route through the game and writes the
 result to `user\benchmark\results.txt`. The page prepares what the run needs (a new game save
@@ -20,15 +20,16 @@ graphics settings.
 
 ![The Benchmark page](https://raw.githubusercontent.com/MeaChrome/Regaliant/main/docs/screenshots/benchmark-tab.png)
 
-**Fewer flickering and stepped edges on RTX 20 and RTX 30 cards.** On NVIDIA graphics cards
-before the RTX 40 series, the game's tiled lighting passes read values from neighbouring pixels
-that these cards do not deliver as the translation expects. The result: a flickering edge on the
-tutorial's tower, stepped right-hand edges of characters and objects, and flicker on Boletaria's
-castle wall. This build translates these passes with lane votes on those cards only. Cost on the
-benchmark route with an RTX 3090: about 0.4 fps. RTX 40 and RTX 50 cards, AMD and Intel are not
-affected.
+**No brightness jump after the Nexus.** The game keeps one piece of memory under several mip
+counts (a luminance pyramid among them). The native renderer held these as separate images, so a
+pass could read one that was never written and still held an earlier level's picture: the whole
+level grew brighter after leaving the Nexus and stayed so. In this build such a read takes the
+image that was written last.
 
-Everything else is as in the official 0.2.1.
+The fix for flickering and stepped edges on RTX 20 and RTX 30 cards that the 0.2.1 fork build
+had is in the official 0.2.2 now (Regaliant issue 67), so this build uses the official one.
+
+Everything else is as in the official 0.2.2.
 
 The DLSS and fog fixes of the 0.1.11-fork release candidates were made for the renderer 0.1.10
 used. 0.2.0 and later draw the game with a new renderer, so they are not part of this build.
@@ -36,7 +37,7 @@ They come back only if the same faults show up again with the new renderer.
 
 ## Installation
 
-1. The official **Regaliant 0.2.1** must be installed and working
+1. The official **Regaliant 0.2.2** must be installed and working
    ([Releases](https://github.com/SulphurS16/Regaliant/releases)).
    This build holds only the two programs, not the `upscalers` folder.
 2. In the Regaliant folder, keep a copy of `regaliant.exe` and `regaliant-launcher.exe`, for
@@ -49,7 +50,7 @@ To go back to the official build, copy the saved files back.
 
 In character creation and the in-game menu, the character can flash white or stay white for a
 moment once the game uses a lot of video memory (seen above about 18 GB on a 24 GB card). This is
-in the official 0.2.1 as well and is reported upstream (Regaliant issue 61).
+in the official 0.2.2 as well and is reported upstream (Regaliant issue 61).
 
 ## Good to know
 
