@@ -4332,6 +4332,12 @@ impl Reg {
                     self.ensure_view(ex, get(0), false)?;
                     self.cur_handle = (1, 1);
                     self.ensure_view(ex, get(1), false)?;
+                    for j in 0..2 {
+                        if self.follow_levels(get(j), writer) {
+                            self.cur_handle = (1, j as u16);
+                            self.ensure_view(ex, get(j), false)?;
+                        }
+                    }
                     if alias_log() {
                         self.alias_check(get(0), writer);
                         self.alias_check(get(1), writer);
@@ -4374,6 +4380,9 @@ impl Reg {
                     for k in 0..::native::record::TABLE_LEN as usize {
                         self.cur_handle = (3, k as u16);
                         self.ensure_view(ex, get(k), false)?;
+                        if self.follow_levels(get(k), writer) {
+                            self.ensure_view(ex, get(k), false)?;
+                        }
                         if alias_log() {
                             self.alias_check(get(k), writer);
                         }
