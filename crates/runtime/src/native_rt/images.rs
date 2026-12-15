@@ -4209,9 +4209,9 @@ impl Reg {
         }
         let mine = self.write_gen.get(&k).copied().unwrap_or(0);
         let wg = &self.write_gen;
-        let Some(o) = self.at_base[&k.base].iter().filter(|o| **o != k && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else {
+        let Some(o) = self.at_base[&k.base].iter().filter(|o| **o != k && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers >= key.layers && (!key.cube || o.cube) && (o.levels != k.levels || o.layers != k.layers) && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else {
             // (A twin of other levels that the test above turned down: what it saw, once a base.)
-            if let Some(t) = self.at_base[&k.base].iter().find(|o| **o != k && o.width == k.width && o.height == k.height && o.format == k.format && o.levels != k.levels).copied() {
+            if let Some(t) = self.at_base[&k.base].iter().find(|o| **o != k && o.width == k.width && o.height == k.height && o.format == k.format && (o.levels != k.levels || o.layers != k.layers)).copied() {
                 static SEEN: parking_lot::Mutex<Option<HashSet<u64>>> = parking_lot::Mutex::new(None);
                 let mut g = SEEN.lock();
                 let m = g.get_or_insert_with(HashSet::default);
@@ -4244,7 +4244,7 @@ impl Reg {
         self.stats.followed_levels += 1;
         let n = self.stats.followed_levels;
         if n <= 24 || n.is_power_of_two() {
-            crate::info!("native exec: view {idx} of program {writer:016x} at flip {}: {:#x} {}x{}x{} {:?} read from the image of {} levels stored last (by {:016x}) instead of {} levels {} ({n} so far)", self.title_flip, key.base, key.width, key.height, key.layers, key.format, o.levels, self.written.get(&o).copied().unwrap_or(0), k.levels, if mine == 0 { "never stored to".to_string() } else { format!("stored before (#{mine})") });
+            crate::info!("native exec: view {idx} of program {writer:016x} at flip {}: {:#x} {}x{}x{} {:?} read from the image of {} levels x{} stored last (by {:016x}) instead of {} levels {} ({n} so far)", self.title_flip, key.base, key.width, key.height, key.layers, key.format, o.levels, o.layers, self.written.get(&o).copied().unwrap_or(0), k.levels, if mine == 0 { "never stored to".to_string() } else { format!("stored before (#{mine})") });
         }
         true
     }
