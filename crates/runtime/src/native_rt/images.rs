@@ -4204,7 +4204,24 @@ impl Reg {
         let k = self.resolved(&key);
         let mine = self.write_gen.get(&k).copied().unwrap_or(0);
         let wg = &self.write_gen;
-        let Some(o) = self.at_base[&key.base].iter().filter(|o| **o != k && self.images.contains_key(*o) && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else { return false };
+        let Some(o) = self.at_base[&key.base].iter().filter(|o| **o != k && !o.ty3d && o.width == k.width && o.height == k.height && o.format == k.format && o.layers == k.layers && o.cube == k.cube && o.levels != k.levels && wg.get(*o).is_some_and(|&g| g > mine)).max_by_key(|o| wg[*o]).copied() else { return false };
+        // (Why a level-only twin stored after it is not followed: logged once a base, 40 at most.)
+        let why = if !self.images.contains_key(&o) {
+            Some("the newer image is no longer held")
+        } else if self.alias.get(&key).is_some_and(|a| *a == o) && self.made.get(&(idx, 0)).is_some() {
+            Some("already followed, yet the view's image stayed the old one")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            static SEEN: parking_lot::Mutex<Option<HashSet<u64>>> = parking_lot::Mutex::new(None);
+            let mut g = SEEN.lock();
+            let m = g.get_or_insert_with(HashSet::default);
+            if m.len() < 40 && m.insert(key.base) {
+                crate::info!("native exec: level twin at {:#x} {}x{} {:?} not followed ({} levels -> {} levels, key {} levels, resolved {} levels): {why}", key.base, key.width, key.height, key.format, k.levels, o.levels, key.levels, self.resolved(&key).levels);
+            }
+            return false;
+        }
         self.alias.insert(key, o);
         self.made.remove(&(idx, 0));
         self.layout_gen += 1;
