@@ -4203,7 +4203,8 @@ impl Reg {
         }
         // (The base of the image the key resolved to: the key's own may differ.)
         let k = self.resolved(&key);
-        if self.at_base.get(&k.base).is_none_or(|v| v.len() < 2) {
+        // (The sampled image itself need not be listed at its base: the twin may be its only one.)
+        if self.at_base.get(&k.base).is_none_or(|v| v.is_empty()) {
             return false;
         }
         let mine = self.write_gen.get(&k).copied().unwrap_or(0);
