@@ -1538,8 +1538,11 @@ fn bench_script(game: &dsconfig::zar::Source) -> Result<(String, u32), String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let levels: Vec<(u32, u32)> = env("DS_BENCH_LEVELS").unwrap_or_else(|| "1-1,0-1,2-1,3-1,4-1,5-1".into()).split([',', ';']).filter_map(|l| level_of(l.trim())).collect();
     let views = env("DS_BENCH_VIEWS").and_then(|v| v.parse().ok()).unwrap_or(3usize);
-    let dwell = env("DS_BENCH_DWELL").and_then(|v| v.parse().ok()).unwrap_or(8.0f64).clamp(1.0, 60.0);
-    Ok(bench_lines(&screenshot_views(&shots), &levels, views, dwell))
+    // `DS_BENCH_VIEW_ONLY=<n>`: only the n-th view of each level, no walk, held up to an hour
+    // (`Benchmark-Ansicht.bat`: a fixed camera to look at a fault, A/B through the control file).
+    let only = env("DS_BENCH_VIEW_ONLY").and_then(|v| v.parse::<usize>().ok()).filter(|&n| n >= 1);
+    let dwell = env("DS_BENCH_DWELL").and_then(|v| v.parse().ok()).unwrap_or(8.0f64).clamp(1.0, if only.is_some() { 3600.0 } else { 60.0 });
+    Ok(bench_lines(&screenshot_views(&shots), &levels, views, dwell, only))
 }
 
 /// The screenshot positions of `misc/automation/demonssoulsscreenshots.txt`: (level, camera
@@ -1567,7 +1570,7 @@ fn screenshot_views(text: &str) -> Vec<((u32, u32), Vec<(String, f64)>)> {
 /// 0.2.0's so that the two compare. Markers (`dsport-bench: ...`): `load <level>` / `loaded
 /// <level>` around each level's load, `begin <name>` / `end` around each measured segment (a walk
 /// with a fight, then the screenshot views held still), `done`.
-fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)], views: usize, dwell: f64) -> (String, u32) {
+fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)], views: usize, dwell: f64, only: Option<usize>) -> (String, u32) {
     let mark = |m: &str| format!("print \"dsport-bench: {m}\"");
     let ctl = |c: &str| format!("print \"dsport-control: {c}\"");
     let wait = |s: f64| format!("wait {s:.2}");
@@ -1611,14 +1614,16 @@ fn bench_lines(locs: &[((u32, u32), Vec<(String, f64)>)], levels: &[(u32, u32)],
             mark(&format!("loaded {tag}")),
             // (The first seconds after a load stream the rest in: not measured.)
             "wait 5.0".into(),
-            mark(&format!("begin {tag} walk")),
         ]);
-        walk(&mut out, if *lv == (0, 1) { 0 } else { 4 });
-        out.push(mark("end"));
-        parts += 1;
+        if only.is_none() {
+            out.push(mark(&format!("begin {tag} walk")));
+            walk(&mut out, if *lv == (0, 1) { 0 } else { 4 });
+            out.push(mark("end"));
+            parts += 1;
+        }
         let here: Vec<&Vec<(String, f64)>> = locs.iter().filter(|(l, _)| l == lv).map(|(_, c)| c).collect();
         let picked: Vec<&&Vec<(String, f64)>> = if here.len() <= views { here.iter().collect() } else { (0..views).map(|i| &here[i * here.len() / views]).collect() };
-        for (i, cam) in picked.iter().enumerate() {
+        for (i, cam) in picked.iter().enumerate().filter(|(i, _)| only.is_none_or(|n| n == i + 1)) {
             let words: Vec<String> = cam.iter().map(|(k, v)| format!("{k}={v:.2}")).collect();
             out.extend([format!("+SetCameraPos {}", words.join(" ")), "wait 1.0".into(), "waitForResourceLoading".into(), "wait 1.0".into(), mark(&format!("begin {tag} view {}", i + 1)), format!("wait {dwell:.1}"), mark("end")]);
             parts += 1;
